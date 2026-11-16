@@ -246,6 +246,66 @@ export const formatDate = (isoDate: string, pattern: string, timeOfDay: TimeOfDa
   });
 };
 
+/** Pattern each token of a numeric display pattern matches, and the part of a date it gives. */
+const DISPLAY_TOKENS: Record<
+  string,
+  { pattern: string; part: 'year' | 'month' | 'day' | 'hour' | 'minute' | 'meridiem' }
+> = {
+  yy: { pattern: '(\\d{2})', part: 'year' },
+  yyyy: { pattern: '(\\d{4})', part: 'year' },
+  M: { pattern: '(\\d{1,2})', part: 'month' },
+  MM: { pattern: '(\\d{2})', part: 'month' },
+  d: { pattern: '(\\d{1,2})', part: 'day' },
+  dd: { pattern: '(\\d{2})', part: 'day' },
+  H: { pattern: '(\\d{1,2})', part: 'hour' },
+  HH: { pattern: '(\\d{2})', part: 'hour' },
+  h: { pattern: '(\\d{1,2})', part: 'hour' },
+  hh: { pattern: '(\\d{2})', part: 'hour' },
+  mm: { pattern: '(\\d{2})', part: 'minute' },
+  a: { pattern: '(AM|PM)', part: 'meridiem' },
+};
+
+/** Pattern matching the literal text between a display pattern's tokens; any run of spaces matches any other. */
+const literalPattern = (text: string): string =>
+  text
+    .split(/(\s+)/)
+    .map(piece => (/^\s+$/.test(piece) ? '\\s+' : piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .join('');
+
+/**
+ * Reads a date and time a page shows in a numeric display pattern, such as
+ * "11/16/26 2:51 PM" in `M/d/yy h:mm a`, as `YYYY-MM-DD HH:mm`. Returns null when the text
+ * does not follow the pattern or the pattern has a part this plugin cannot read.
+ */
+export const parseDisplayDateTime = (text: string, pattern: string): string | null => {
+  const parts: (typeof DISPLAY_TOKENS)[string]['part'][] = [];
+  let expression = '';
+  for (const [token] of pattern.matchAll(/([A-Za-z])\1*|[^A-Za-z]+/g)) {
+    if (/^[A-Za-z]/.test(token)) {
+      const known = DISPLAY_TOKENS[token];
+      if (!known) return null;
+      parts.push(known.part);
+      expression += known.pattern;
+    } else {
+      expression += literalPattern(token);
+    }
+  }
+  const match = text.trim().match(new RegExp(`^${expression}$`, 'i'));
+  if (!match) return null;
+
+  const value: Partial<Record<(typeof parts)[number], string>> = {};
+  parts.forEach((part, index) => {
+    value[part] = match[index + 1];
+  });
+  const year = Number(value.year);
+  let hour = Number(value.hour ?? 0);
+  if (value.meridiem) hour = (hour % 12) + (value.meridiem.toUpperCase() === 'PM' ? 12 : 0);
+  return (
+    `${pad(value.year?.length === 2 ? 2000 + year : year, 4)}-${pad(Number(value.month), 2)}-` +
+    `${pad(Number(value.day), 2)} ${pad(hour, 2)}:${pad(Number(value.minute ?? 0), 2)}`
+  );
+};
+
 const fieldFor = (panel: QueryPanel, label: string): string => {
   const name = panel.fieldsByLabel.get(label);
   if (!name) {

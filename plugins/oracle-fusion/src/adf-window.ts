@@ -2,6 +2,7 @@ import { buildQueryString, fetchFromPage, fetchText, ToolError } from '@opentabs
 import {
   type PageState,
   parseLoopback,
+  parsePageResponse,
   parsePageState,
   parseRichResponse,
   type RichResponse,
@@ -52,6 +53,11 @@ export interface AdfWindow {
   readonly homeHtml: string;
   /** Fires an event and returns the part of the page the server re-rendered. */
   submit(event: RichEvent): Promise<RichResponse>;
+  /**
+   * Fires an event the way a button without partial submit does, as a plain post of the
+   * page's form, and returns the page the server answers with, rendered in full.
+   */
+  submitPage(event: RichEvent): Promise<RichResponse>;
   /** Fires an event whose answer is a file, and returns the file's text. */
   download(event: RichEvent, file: DownloadExpectation): Promise<string>;
 }
@@ -96,6 +102,18 @@ export const eventFields = (event: RichEvent, state: PageState): Record<string, 
 };
 
 /**
+ * Form fields of a whole-page post that fires one event: the form's own fields and the
+ * event, with none of the partial-request fields, which the page's form does not carry.
+ */
+export const pageEventFields = (event: RichEvent, state: PageState): Record<string, string | undefined> => ({
+  ...event.fields,
+  'org.apache.myfaces.trinidad.faces.FORM': FORM_ID,
+  'javax.faces.ViewState': state.viewState,
+  event: event.source,
+  [`event.${event.source}`]: event.payload,
+});
+
+/**
  * Opens a window on the Fusion home page.
  *
  * ADF answers the first request for a page with a loopback script rather than the page;
@@ -132,6 +150,21 @@ export const openWindow = async (): Promise<AdfWindow> => {
     return parsed;
   };
 
+  const submitPage = async (event: RichEvent): Promise<RichResponse> => {
+    const response = await fetchFromPage(state.action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+      body: buildQueryString(pageEventFields(event, state)),
+      timeout: REQUEST_TIMEOUT_MS,
+    });
+
+    const parsed = parsePageResponse(await response.text());
+    if (!parsed) throw new WindowClosedError();
+
+    state = { action: parsed.action ?? state.action, viewState: parsed.viewState ?? state.viewState };
+    return parsed;
+  };
+
   const download = async (event: RichEvent, file: DownloadExpectation): Promise<string> => {
     const body = new FormData();
     for (const [name, value] of Object.entries(eventFields(event, state))) {
@@ -144,5 +177,5 @@ export const openWindow = async (): Promise<AdfWindow> => {
     return response.text();
   };
 
-  return { homeHtml, submit, download };
+  return { homeHtml, submit, submitPage, download };
 };

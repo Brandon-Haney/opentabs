@@ -206,6 +206,19 @@ export const parseRichResponse = (envelope: string): RichResponse | null => {
 };
 
 /**
+ * Parses a page rendered in full, the answer to a whole-page form post such as the one a
+ * button without partial submit sends. Returns null when the answer is not a page with the
+ * window's form, as when the window is gone.
+ */
+export const parsePageResponse = (html: string): RichResponse | null => {
+  const state = parsePageState(html);
+  if (!state) return null;
+  const document = new DOMParser().parseFromString(html, 'text/html');
+  const scripts = [...document.querySelectorAll('script')].map(script => script.textContent ?? '').join('\n');
+  return { action: state.action, viewState: state.viewState, document, scripts, messages: parseMessages(scripts) };
+};
+
+/**
  * Finds the innermost region a response set up that holds a component, or returns null when
  * none does. A region's components carry its id as a prefix of their own.
  */

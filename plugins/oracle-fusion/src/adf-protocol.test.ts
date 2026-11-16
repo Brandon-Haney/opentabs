@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
   findRegionAround,
   parseLoopback,
+  parsePageResponse,
   parsePageState,
   parseRichResponse,
   richEvent,
@@ -76,6 +77,25 @@ describe('parsePageState', () => {
 
   test('returns null when the page has no ADF form', () => {
     expect(parsePageState('<html><body>Sign in</body></html>')).toBeNull();
+  });
+});
+
+describe('parsePageResponse', () => {
+  test('reads a page rendered in full: its form, document, scripts and messages', () => {
+    const page = parsePageResponse(
+      '<html><body><form id="f1" action="/fscmUI/faces/FuseWelcome?_adf.ctrl-state=abc_8&amp;x=1">' +
+        '<input type="hidden" name="javax.faces.ViewState" value="!token2"><h1>Create Subinventory Transfer</h1>' +
+        "</form><script>AdfPage.PAGE.addMessage(null,new AdfFacesMessage(AdfFacesMessage.TYPE_ERROR,'Quantity is short.',null,null))</script>" +
+        '</body></html>',
+    );
+    expect(page?.action).toBe('/fscmUI/faces/FuseWelcome?_adf.ctrl-state=abc_8&x=1');
+    expect(page?.viewState).toBe('!token2');
+    expect(page?.document.querySelector('h1')?.textContent).toBe('Create Subinventory Transfer');
+    expect(page?.messages).toEqual([{ severity: 'error', field: '', text: 'Quantity is short.' }]);
+  });
+
+  test('returns null for an answer without the window’s form', () => {
+    expect(parsePageResponse('<html><body>Sign in</body></html>')).toBeNull();
   });
 });
 

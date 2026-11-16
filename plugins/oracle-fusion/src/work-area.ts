@@ -82,23 +82,47 @@ export const categoryChangeEvent = (tasksPanel: RichResponse, category: string):
 };
 
 /**
- * Opens a task from a work area's task panel and returns the task's page.
+ * Finds the work area tile a home page shows under a label, ignoring case. A missing tile is
+ * an error naming the tiles shown and the plugin setting that renames the work area.
+ */
+export const findHomeTile = (homeHtml: string, label: string, setting: string): HomeTile => {
+  const tiles = parseHomeTiles(homeHtml);
+  const tile = tiles.find(candidate => candidate.label.trim().toLowerCase() === label.trim().toLowerCase());
+  if (!tile) {
+    throw ToolError.validation(
+      `The Oracle Fusion home page has no tile labelled "${label}". Tiles shown to this user: ` +
+        `${tiles.map(candidate => candidate.label).join(', ') || 'none'}. If your organization renamed the ` +
+        `work area, set the plugin's "${setting}" setting to the tile's label.`,
+    );
+  }
+  return tile;
+};
+
+/** A task link of a work area's Tasks panel, with the panel's fields its click submits. */
+export interface TaskLink {
+  id: string;
+  /** Region the task opens in, processed and re-rendered with the click. */
+  region: string;
+  fields: Record<string, string>;
+}
+
+/**
+ * Finds a task's link in a work area's task panel.
  *
  * This replays the clicks a user makes: the home page tile, the Tasks tab of the work
- * area's panel drawer, the task category when the work area groups its tasks, and the task
- * link. The task links only exist
- * once the Tasks tab has been opened, and the task panel's category list is submitted with
- * the click the same way the page submits it.
+ * area's panel drawer, and the task category when the work area groups its tasks. The task
+ * links only exist once the Tasks tab has been opened, and the task panel's category list is
+ * submitted with the click the same way the page submits it.
  *
  * The chosen category belongs to the user's Fusion session rather than to a window, so it
  * is whichever category was last picked in any window, and is set here every time.
  */
-export const openTask = async (
+export const findTaskLink = async (
   adfWindow: AdfWindow,
   tile: HomeTile,
   category: string | undefined,
   task: string,
-): Promise<RichResponse> => {
+): Promise<TaskLink> => {
   const workArea = await adfWindow.submit({
     source: HOME_NAVIGATION_TRIGGER,
     payload: richEvent('iconClicked', { _custom: true, itemNodeId: tile.id, groupNodeId: tile.group }),
@@ -121,12 +145,26 @@ export const openTask = async (
     );
   }
 
-  const region = link.id.split(':').slice(0, -2).join(':');
-  return adfWindow.submit({
+  return { id: link.id, region: link.id.split(':').slice(0, -2).join(':'), fields: selectedValues(tasks.document) };
+};
+
+/**
+ * Opens a task from its link and returns the task's page. The link stays usable once the
+ * task's tab is closed, which opens the task afresh in the same window.
+ */
+export const openTaskLink = (adfWindow: AdfWindow, link: TaskLink): Promise<RichResponse> =>
+  adfWindow.submit({
     source: link.id,
     payload: richEvent('action'),
-    fields: selectedValues(tasks.document),
-    render: region,
-    process: region,
+    fields: link.fields,
+    render: link.region,
+    process: link.region,
   });
-};
+
+/** Opens a task from a work area's task panel, as `findTaskLink` finds it, and returns the task's page. */
+export const openTask = async (
+  adfWindow: AdfWindow,
+  tile: HomeTile,
+  category: string | undefined,
+  task: string,
+): Promise<RichResponse> => openTaskLink(adfWindow, await findTaskLink(adfWindow, tile, category, task));

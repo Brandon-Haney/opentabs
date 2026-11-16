@@ -12,6 +12,7 @@ import {
   lookupViewportDeltas,
   openLookupEvents,
 } from './lookup.js';
+import { createOperationQueue, type StatusReporter } from './operation-queue.js';
 import { findDialog } from './row-actions.js';
 import {
   addFieldEvent,
@@ -25,16 +26,12 @@ import {
   type UnappliedCriterion,
   unappliedCriteria,
 } from './search-page.js';
-import { openTask, parseHomeTiles } from './work-area.js';
+import { findHomeTile, openTask } from './work-area.js';
 
-/** Receives a short status line at each stage of a search, repeated while a stage is still running. */
-export type StatusReporter = (status: string) => void;
+export type { StatusReporter } from './operation-queue.js';
 
 /** Value a query panel's operator submits to match text anywhere in a value. */
 const CONTAINS_OPERATOR = 'CONTAINS';
-
-/** A large search or export keeps the server busy for longer than a tool call may stay silent. */
-const HEARTBEAT_INTERVAL_MS = 10_000;
 
 /**
  * Raised when the page ran a search but kept a previous value in place of a criterion it was
@@ -205,18 +202,7 @@ const enterSearchPage = async <T, O>(
 
 const openScreen = async <T, O>(target: SearchScreenTarget<T, O>): Promise<OpenScreen> => {
   const adfWindow = await openWindow();
-
-  const label = target.workArea();
-  const tiles = parseHomeTiles(adfWindow.homeHtml);
-  const tile = tiles.find(candidate => candidate.label.trim().toLowerCase() === label.trim().toLowerCase());
-  if (!tile) {
-    throw ToolError.validation(
-      `The Oracle Fusion home page has no tile labelled "${label}". Tiles shown to this user: ` +
-        `${tiles.map(candidate => candidate.label).join(', ') || 'none'}. If your organization renamed the ` +
-        `work area, set the plugin's "${target.workAreaSetting}" setting to the tile's label.`,
-    );
-  }
-
+  const tile = findHomeTile(adfWindow.homeHtml, target.workArea(), target.workAreaSetting);
   const landingPage = await openTask(adfWindow, tile, target.category, target.task);
   const taskPage = target.entryButton ? await enterSearchPage(adfWindow, landingPage, target) : landingPage;
   const panel = parseQueryPanel(taskPage);
@@ -236,7 +222,7 @@ const openScreen = async <T, O>(target: SearchScreenTarget<T, O>): Promise<OpenS
  */
 export const createSearchScreen = <T, O = void>(target: SearchScreenTarget<T, O>): SearchScreen<T, O> => {
   let screen: OpenScreen | null = null;
-  let queue: Promise<unknown> = Promise.resolve();
+  const enqueue = createOperationQueue('Waiting for the previous search');
 
   /** The search page with its query panel unfolded, opening the window first when there is none. */
   const readyScreen = async (report: StatusReporter): Promise<OpenScreen> => {
@@ -407,24 +393,14 @@ export const createSearchScreen = <T, O = void>(target: SearchScreenTarget<T, O>
   };
 
   /**
-   * Queues an operation behind the ones already running, repeating its current stage every
-   * few seconds so a long operation is not taken for a stalled one.
+   * Runs an operation in the screen's window once the operations queued before it are done,
+   * raising the page's refusal of a search as `SearchRejectedError`.
    */
   const run = async <R>(
     operation: (report: StatusReporter) => Promise<Outcome<R>>,
     report: StatusReporter,
   ): Promise<R> => {
-    let status = 'Waiting for the previous search';
-    const reportStage: StatusReporter = stage => {
-      status = stage;
-      report(stage);
-    };
-    const heartbeat = setInterval(() => report(status), HEARTBEAT_INTERVAL_MS);
-
-    const outcome = queue.then(() => withWindow(() => operation(reportStage))).finally(() => clearInterval(heartbeat));
-    queue = outcome.catch(() => undefined);
-
-    const result = await outcome;
+    const result = await enqueue(stage => withWindow(() => operation(stage)), report);
     if ('rejected' in result) throw new SearchRejectedError(result.rejected);
     return result.results;
   };

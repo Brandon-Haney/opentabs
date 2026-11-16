@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
 import { parseRichResponse, type RichResponse } from './adf-protocol.js';
-import type { AdfWindow, RichEvent } from './adf-window.js';
 import { pageEvent } from './flat-table.js';
 import {
   chooseActionEvent,
@@ -19,6 +18,7 @@ import {
   selectLine,
   selectLineEvent,
 } from './purchase-order-lines.js';
+import { scriptedWindow } from './testing/scripted-window.js';
 
 const PAGE = 'r:app:MAt5:0:pt1:viewl1:0:AP2';
 const TABLE = `${PAGE}:AT1:_ATp:table1`;
@@ -126,24 +126,6 @@ describe('order lines', () => {
   });
 });
 
-/** A window that answers each event with the next of the responses given, keeping the events. */
-const scriptedWindow = (...responses: RichResponse[]) => {
-  const events: RichEvent[] = [];
-  const adfWindow: AdfWindow = {
-    homeHtml: '',
-    submit: async event => {
-      events.push(event);
-      const next = responses.shift();
-      if (!next) throw new Error('no response scripted for this event');
-      return next;
-    },
-    download: async () => {
-      throw new Error('no download scripted');
-    },
-  };
-  return { adfWindow, events };
-};
-
 const LINES: LinesTable = { id: TABLE, pageSize: 3 };
 
 /** A page of open lines, each row keyed by its position and numbered as given. */
@@ -161,7 +143,7 @@ const opened = parseOrderLines(linesPage(0, [1, 2, 3]), TABLE);
 
 describe('findOrderLines', () => {
   test('reads no further once every wanted line is found', async () => {
-    const { adfWindow, events } = scriptedWindow();
+    const { adfWindow, events } = scriptedWindow([]);
     const found = await findOrderLines(adfWindow, LINES, opened, [2]);
     expect([...found.lines.keys()]).toEqual([1, 2, 3]);
     expect(found.shownStart).toBe(0);
@@ -169,7 +151,7 @@ describe('findOrderLines', () => {
   });
 
   test('pages on until every wanted line is found', async () => {
-    const { adfWindow, events } = scriptedWindow(linesPage(3, [4, 5, 6]), linesPage(6, [7, 8, 9]));
+    const { adfWindow, events } = scriptedWindow([linesPage(3, [4, 5, 6]), linesPage(6, [7, 8, 9])]);
     const found = await findOrderLines(adfWindow, LINES, opened, [5, 8]);
     expect(events).toEqual([pageEvent(TABLE, 3, 0, 3), pageEvent(TABLE, 3, 3, 6)]);
     expect(found.lines.get(8)).toMatchObject({ rowKey: 'k7', index: 7, line: 8 });
@@ -177,17 +159,17 @@ describe('findOrderLines', () => {
   });
 
   test('stops at the last page, leaving out a line the order does not have', async () => {
-    const counted = scriptedWindow(linesPage(3, [4, 5], { rowCount: 5 }));
+    const counted = scriptedWindow([linesPage(3, [4, 5], { rowCount: 5 })]);
     const found = await findOrderLines(counted.adfWindow, LINES, opened, [9]);
     expect([...found.lines.keys()]).toEqual([1, 2, 3, 4, 5]);
     expect(counted.events).toHaveLength(1);
 
-    const short = scriptedWindow(linesPage(3, [4]));
+    const short = scriptedWindow([linesPage(3, [4])]);
     expect((await findOrderLines(short.adfWindow, LINES, opened, [9])).lines.has(9)).toBe(false);
   });
 
   test('takes the last full page Fusion shows when asked past the end', async () => {
-    const { adfWindow, events } = scriptedWindow(linesPage(3, [4, 5, 6]), linesPage(3, [4, 5, 6], { rowCount: 6 }));
+    const { adfWindow, events } = scriptedWindow([linesPage(3, [4, 5, 6]), linesPage(3, [4, 5, 6], { rowCount: 6 })]);
     const found = await findOrderLines(adfWindow, LINES, opened, [9]);
     expect(events).toHaveLength(2);
     expect(found.lines.size).toBe(6);
@@ -195,7 +177,7 @@ describe('findOrderLines', () => {
   });
 
   test('refuses a page that does not move on before the last line', async () => {
-    const { adfWindow } = scriptedWindow(linesPage(0, [1, 2, 3]));
+    const { adfWindow } = scriptedWindow([linesPage(0, [1, 2, 3])]);
     await expect(findOrderLines(adfWindow, LINES, opened, [9])).rejects.toThrow(
       "Oracle Fusion did not show the order's lines after the first 3.",
     );
@@ -206,7 +188,10 @@ describe('selectLine', () => {
   const listed: OrderLine = { rowKey: 'k1', index: 4, line: 5, item: 'P-5', quantity: 1, status: 'Open' };
 
   test('shows the line’s page, selects it by the key that page gives it, and checks the selection', async () => {
-    const { adfWindow, events } = scriptedWindow(linesPage(4, [5, 6, 7]), linesPage(4, [5, 6, 7], { selected: 'k4' }));
+    const { adfWindow, events } = scriptedWindow([
+      linesPage(4, [5, 6, 7]),
+      linesPage(4, [5, 6, 7], { selected: 'k4' }),
+    ]);
     expect(await selectLine(adfWindow, LINES, 9, listed)).toEqual({
       line: { ...listed, rowKey: 'k4' },
       shownStart: 4,
@@ -215,7 +200,7 @@ describe('selectLine', () => {
   });
 
   test('refuses a line that is no longer where the order listed it', async () => {
-    const { adfWindow, events } = scriptedWindow(linesPage(4, [6, 7, 8]));
+    const { adfWindow, events } = scriptedWindow([linesPage(4, [6, 7, 8])]);
     await expect(selectLine(adfWindow, LINES, 0, listed)).rejects.toThrow(
       'Line 5 is no longer where the order listed it.',
     );
@@ -223,11 +208,11 @@ describe('selectLine', () => {
   });
 
   test('refuses a selection Fusion made of another line, or did not make', async () => {
-    const other = scriptedWindow(linesPage(4, [5, 6, 7]), linesPage(4, [5, 6, 7], { selected: 'k5' }));
+    const other = scriptedWindow([linesPage(4, [5, 6, 7]), linesPage(4, [5, 6, 7], { selected: 'k5' })]);
     await expect(selectLine(other.adfWindow, LINES, 0, listed)).rejects.toThrow(
       'Oracle Fusion selected line 6 instead of line 5.',
     );
-    const none = scriptedWindow(linesPage(4, [5, 6, 7]), linesPage(4, [5, 6, 7]));
+    const none = scriptedWindow([linesPage(4, [5, 6, 7]), linesPage(4, [5, 6, 7])]);
     await expect(selectLine(none.adfWindow, LINES, 0, listed)).rejects.toThrow(
       'Oracle Fusion selected no line instead of line 5.',
     );

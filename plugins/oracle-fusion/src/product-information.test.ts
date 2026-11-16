@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { parseRichResponse, type RichResponse } from './adf-protocol.js';
-import type { AdfWindow, RichEvent } from './adf-window.js';
+import type { AdfWindow } from './adf-window.js';
 import { gtinCriteria, itemCriteria, itemRows } from './product-information.js';
 import type { QueryPanel } from './search-page.js';
+import { scriptedWindow } from './testing/scripted-window.js';
 
 const SEARCH_REGION = 'r:MAt2:0:pt1:ItemC1:0:sp1:region2';
 const TOOLBAR = `${SEARCH_REGION}:0:rstab:_ATp`;
@@ -77,23 +78,6 @@ const gtinTabCounting = (rowCount: number) =>
 const gtinTab = gtinTabCounting(1);
 
 const backToResults = respond('<h1>Manage Items</h1><h1>Search Results</h1>');
-
-const scriptedWindow = (responses: RichResponse[]) => {
-  const events: RichEvent[] = [];
-  const adfWindow: AdfWindow = {
-    homeHtml: '',
-    submit: async event => {
-      events.push(event);
-      const next = responses.shift();
-      if (!next) throw new Error(`unexpected event on ${event.source}`);
-      return next;
-    },
-    download: async () => {
-      throw new Error('no downloads');
-    },
-  };
-  return { adfWindow, events };
-};
 
 const read = (adfWindow: AdfWindow, pick?: Parameters<typeof itemRows.read>[1]['pick']) =>
   itemRows.read(

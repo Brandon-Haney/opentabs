@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { eventFields } from './adf-window.js';
+import { eventFields, pageEventFields } from './adf-window.js';
 
 const STATE = { action: '/fscmUI/faces/FuseWelcome?_adf.ctrl-state=x_1', viewState: '!vs' };
 
@@ -31,5 +31,19 @@ describe('eventFields', () => {
     expect(fields['event.r:t1']).toBe('<selection/>');
     expect(fields['event.r:t1:0:link']).toBe('<action/>');
     expect(fields['oracle.adf.view.rich.PROCESS']).toBe('r:t1,r:_ATp');
+  });
+});
+
+describe('pageEventFields', () => {
+  test('posts the form’s fields and the event, without the fields of a partial request', () => {
+    expect(
+      pageEventFields({ source: 'r:cb1', payload: '<m/>', fields: { 'r:q': 'A' }, process: 'r:x' }, STATE),
+    ).toEqual({
+      'r:q': 'A',
+      'org.apache.myfaces.trinidad.faces.FORM': 'f1',
+      'javax.faces.ViewState': '!vs',
+      event: 'r:cb1',
+      'event.r:cb1': '<m/>',
+    });
   });
 });

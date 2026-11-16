@@ -235,21 +235,50 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
   larger result with the count so the caller narrows it. Paging past 500 would need a capture
   of the table's scroll fetch.
 - **Exports return every row** but only the columns the table shows.
-- **A tool call silent for ~25 s is killed.** `search-screen` reports progress every 10 s.
+- **A tool call silent for ~25 s is killed.** `operation-queue` repeats the current stage every 10 s.
+
+### An entry form takes a value but posts something else (Create Subinventory Transfer)
+
+- **Order matters.** The lines table takes a line only once Type is chosen
+  (`subInvTypeId`, autoSubmit). Each line field is set up disabled and opens once the one
+  before it is accepted: item, source subinventory, source locator (`kf1CS`), destination
+  subinventory, destination locator (`kf2CS`), quantity. Add creates no line while the last
+  one is incomplete; the line it creates gets a new row key, shows first and is selected.
+- **The item field is a search of its own.** Leaving it fires a custom event,
+  `lovInternalTab` with `_custom`, `filterString` and `immediate` (the page's
+  `itemPickerKeyDown`), not a value change. (`enterItemEvent`)
+- **Unknown values get no message.** An unknown item leaves the source subinventory locked
+  and opens the item search; an unknown locator keeps the previous locator and binds the
+  locator flexfield's search popup (`kf1SPOP`). Only an unknown subinventory answers
+  "Invalid value". Check that the next field opened and that no search was bound.
+  (`isDisabled`, `opensLocatorSearch`)
+- **Quantity is not checked on entry.** 1 is accepted against 0 available. The page's
+  "Line N: Availability" panel shows available and on-hand at the most specific level entered
+  so far, so read it after the source locator. (`readAvailability`)
+- **Submit posts the whole page.** The button has no partial submit: send a plain form post
+  with no `PROCESS`, `RENDER` or `DELTAS` (`AdfWindow.submitPage`). Fusion answers with a new,
+  empty form and no message, and posts the transactions some seconds later, a pair per line
+  (out of the source, into the destination) under one transaction set. Confirm from Review
+  Completed Transactions. Whether Submit is enabled shows only once the button bar is
+  re-rendered (a line's selection with `RENDER` the bar).
+- **The form's Date is when it opened**, and the transfer carries it. Each transfer opens a
+  fresh form: leave with Cancel, confirm the close-tab warning, and click the task link again
+  in the same window. (`openTaskLink`, `leaveTab`)
 
 ## Module map
 
 | Module | Responsibility |
 | --- | --- |
 | `adf-protocol.ts` | Event encoding, response parsing, messages, `elementText` |
-| `adf-window.ts` | Background window: `submit`, `download`, `WindowClosedError` |
-| `work-area.ts` | Home tiles, Tasks panel, task category, opening a task |
+| `adf-window.ts` | Background window: `submit`, `submitPage` (whole-page posts), `download`, `WindowClosedError` |
+| `work-area.ts` | Home tiles, Tasks panel, task category, finding and opening a task's link |
 | `search-page.ts` | Query panel parsing, criteria (`Criterion`), search/export events, `parseExport` |
-| `search-screen.ts` | One kept window per screen; queue, heartbeat, reopen, leading criteria, lookups, `SearchRejectedError` |
+| `operation-queue.ts` | One window's queue of operations, with the progress heartbeat |
+| `search-screen.ts` | One kept window per screen; reopen, leading criteria, lookups, `SearchRejectedError` |
 | `results.ts` | Results readers: export, export + detail pages, tree, rendered rows (+ details) |
 | `flat-table.ts` | Plain table parsing, row keys, paging and selection state, Show All columns |
 | `tree-table.ts` | Tree tables: rows, expansion events |
-| `detail-page.ts` | Row links, label/value fields, sections, Done, close-tab warning |
+| `detail-page.ts` | Row links, label/value fields, sections, Done, leaving a tab through its close-tab warning |
 | `row-actions.ts` | Row selection, menu commands, dialogs (About This Record, availability, picks) |
 | `lookup.ts` | A field's "Search and Select" dialog, for partial-number matches |
 | `attribute-fields.ts` | The Add Fields dialog of attributes: tree walk, Move, OK |
@@ -258,6 +287,8 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
 | `gtin.ts` | Barcodes to GTIN-14, GS1 check digit |
 | `purchase-order-lines.ts` | An order's lines table (paging to a line, a checked selection) and the Close Line dialog |
 | `receiving.ts` | The Receive Expected Shipments screen and its document criteria |
+| `inventory-transactions.ts` | The Review Completed Transactions screen and its criteria |
+| `subinventory-transfer.ts` | Create Subinventory Transfer: the form, entering and checking lines, Submit, matching the posted pairs |
 | `bi-publisher.ts` | BI Publisher reports: run with parameters, poll, parse HTML output |
 | `rgn.ts` | The RGN reports (R-077 stages, return bank, unmatched credits, dashboard; R-442 print) |
 | `inventory.ts`, `procurement.ts` | Work-area tile settings, task categories and Manage Orders criteria |

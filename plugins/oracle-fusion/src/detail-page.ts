@@ -1,5 +1,6 @@
+import { ToolError } from '@opentabs-dev/plugin-sdk';
 import { elementText, type RichResponse, richEvent } from './adf-protocol.js';
-import type { RichEvent } from './adf-window.js';
+import type { AdfWindow, RichEvent } from './adf-window.js';
 
 /**
  * The read-only page a results row opens: every attribute of one record as a label beside
@@ -103,3 +104,18 @@ export const confirmCloseTabEvent = (popupId: string, button: string): RichEvent
   render: popupId.slice(0, popupId.lastIndexOf(':0:')),
   deltas: `{${popupId}={_shown=${popupId}}}`,
 });
+
+/**
+ * Leaves a record's tab by clicking the button given, such as Done or Cancel. A page that
+ * opened the record in a tab of its own answers with the shell's close-tab warning, which is
+ * confirmed so the tab closes. Returns the page shown afterwards.
+ */
+export const leaveTab = async (adfWindow: AdfWindow, click: RichEvent): Promise<RichResponse> => {
+  const left = await adfWindow.submit(click);
+  const warning = findCloseTabWarning(left);
+  if (!warning) return left;
+  const shown = await adfWindow.submit(fetchPopupEvent(warning));
+  const confirm = findPopupButton(shown, 'Yes');
+  if (!confirm) throw ToolError.internal('The Oracle Fusion close-tab warning has no Yes button.');
+  return adfWindow.submit(confirmCloseTabEvent(warning, confirm));
+};

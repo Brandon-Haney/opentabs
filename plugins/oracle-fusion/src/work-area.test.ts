@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { parseRichResponse, type RichResponse } from './adf-protocol.js';
-import { categoryChangeEvent, findTasksTab, parseHomeTiles } from './work-area.js';
+import { categoryChangeEvent, findHomeTile, findTasksTab, parseHomeTiles } from './work-area.js';
 
 const tasksPanel = (selected: string): RichResponse => {
   const options = ['Inventory', 'Counts', 'Receipts']
@@ -75,5 +75,27 @@ describe('parseHomeTiles', () => {
 
   test('returns no tiles for a page without any', () => {
     expect(parseHomeTiles('<html><body></body></html>')).toEqual([]);
+  });
+});
+
+describe('findHomeTile', () => {
+  const html =
+    `<script>homeLayoutManager.handleDocumentLoad('false', [` +
+    `{"id":"c_1","label":"Store Operations","icon":"box","visible":true,"type":"subcluster","group":"g_1"}]);</script>`;
+
+  test('finds a tile by its label, in any letter case', () => {
+    expect(findHomeTile(html, ' store operations ', 'Inventory work area')).toEqual({
+      id: 'c_1',
+      label: 'Store Operations',
+      group: 'g_1',
+    });
+  });
+
+  test('names the tiles shown and the setting to change when the label matches none', () => {
+    expect(() => findHomeTile(html, 'Inventory Management', 'Inventory work area')).toThrow(
+      'The Oracle Fusion home page has no tile labelled "Inventory Management". Tiles shown to this user: ' +
+        'Store Operations. If your organization renamed the work area, set the plugin\'s "Inventory work area" ' +
+        "setting to the tile's label.",
+    );
   });
 });

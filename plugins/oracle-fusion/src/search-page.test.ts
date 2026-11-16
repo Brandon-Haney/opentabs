@@ -8,6 +8,7 @@ import {
   findResultsTable,
   formatDate,
   leadingChangeEvent,
+  parseDisplayDateTime,
   parseExport,
   parseQueryPanel,
   refreshQueryPanel,
@@ -231,6 +232,23 @@ describe('formatDate', () => {
 
   test('refuses a pattern with month names', () => {
     expect(() => formatDate('2026-09-01', 'dd-MMM-yyyy')).toThrow(/cannot write/);
+  });
+});
+
+describe('parseDisplayDateTime', () => {
+  test.each([
+    ['11/16/26 2:51 PM', 'M/d/yy h:mm a', '2026-11-16 14:51'],
+    ['11/16/26 12:05 AM', 'M/d/yy h:mm a', '2026-11-16 00:05'],
+    ['11/16/26 12:30 PM', 'M/d/yy h:mm a', '2026-11-16 12:30'],
+    ['16.11.2026 09:07', 'dd.MM.yyyy HH:mm', '2026-11-16 09:07'],
+    ['2026-11-16', 'yyyy-MM-dd', '2026-11-16 00:00'],
+  ])('reads %s in %s', (text, pattern, expected) => {
+    expect(parseDisplayDateTime(text, pattern)).toBe(expected);
+  });
+
+  test('returns null for text that does not follow the pattern, or a pattern it cannot read', () => {
+    expect(parseDisplayDateTime('16-Nov-26 2:51 PM', 'M/d/yy h:mm a')).toBeNull();
+    expect(parseDisplayDateTime('16-Nov-2026', 'dd-MMM-yyyy')).toBeNull();
   });
 });
 

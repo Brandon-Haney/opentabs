@@ -1,9 +1,6 @@
 import { defineTool, ToolError } from '@opentabs-dev/plugin-sdk';
 import { z } from 'zod';
-import { INVENTORY_TASKS, INVENTORY_WORK_AREA_SETTING_LABEL, inventoryWorkArea } from '../inventory.js';
-import { exportedRowsWithDetails } from '../results.js';
-import type { Criterion } from '../search-page.js';
-import { createSearchScreen } from '../search-screen.js';
+import { completedTransactionCriteria, completedTransactionsScreen } from '../inventory-transactions.js';
 import {
   completedTransactionDetailsSchema,
   completedTransactionSchema,
@@ -18,14 +15,6 @@ import {
   offsetSchema,
   totalSchema,
 } from './schemas.js';
-
-const screen = createSearchScreen({
-  workArea: inventoryWorkArea,
-  workAreaSetting: INVENTORY_WORK_AREA_SETTING_LABEL,
-  category: INVENTORY_TASKS,
-  task: 'Review Completed Transactions',
-  results: exportedRowsWithDetails,
-});
 
 /** Rows one call may read in full; each costs five round trips. */
 const MAX_DETAILED_ROWS = 100;
@@ -92,22 +81,18 @@ export const searchCompletedTransactions = defineTool({
       throw ToolError.validation('Provide item, or both date_from and date_to — Fusion requires at least one.');
     }
 
-    const criteria: Criterion[] = [
-      { label: 'Organization', text: params.organization, leading: true },
-      { label: 'Item', text: params.item ?? '' },
-      {
-        label: 'Item Description Operator',
-        text: DESCRIPTION_OPERATORS[params.item_description_match ?? 'starts_with'],
-        leading: true,
-      },
-      { label: 'Item Description', text: params.item_description ?? '' },
-      { label: 'From Transaction Date', date: params.date_from ?? null },
-      { label: 'To Transaction Date', date: params.date_to ?? null },
-      { label: 'Subinventory', text: params.subinventory ?? '' },
-      { label: 'Source Type', text: params.source_type ?? '' },
-      { label: 'Transaction Type', text: params.transaction_type ?? '' },
-      { label: 'Transaction Action', text: params.transaction_action ?? '' },
-    ];
+    const criteria = completedTransactionCriteria({
+      organization: params.organization,
+      item: params.item,
+      itemDescription: params.item_description,
+      itemDescriptionOperator: DESCRIPTION_OPERATORS[params.item_description_match ?? 'starts_with'],
+      dateFrom: params.date_from,
+      dateTo: params.date_to,
+      subinventory: params.subinventory,
+      sourceType: params.source_type,
+      transactionType: params.transaction_type,
+      transactionAction: params.transaction_action,
+    });
 
     const withDetails = params.include_details === true;
     if (withDetails && (params.limit ?? 0) > MAX_DETAILED_ROWS) {
@@ -127,10 +112,14 @@ export const searchCompletedTransactions = defineTool({
         );
     const requestedPage = (rows: ExportedRow[]) => ordered(rows).slice(offset, offset + limit);
 
-    const results = await screen.search(criteria, message => context?.reportProgress({ message }), {
-      pickRows: withDetails ? rows => requestedPage(rows).map(transaction => transaction.transaction_id) : undefined,
-      readAudit: withDetails,
-    });
+    const results = await completedTransactionsScreen.search(
+      criteria,
+      message => context?.reportProgress({ message }),
+      {
+        pickRows: withDetails ? rows => requestedPage(rows).map(transaction => transaction.transaction_id) : undefined,
+        readAudit: withDetails,
+      },
+    );
 
     return {
       transactions: requestedPage(results.rows).map(transaction =>

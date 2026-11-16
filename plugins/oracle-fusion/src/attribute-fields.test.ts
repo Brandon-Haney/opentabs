@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
 import { parseRichResponse, type RichResponse } from './adf-protocol.js';
-import type { AdfWindow, RichEvent } from './adf-window.js';
 import {
   addAttributeField,
   confirmAttributesEvent,
@@ -10,6 +9,7 @@ import {
   readAttributeDialog,
 } from './attribute-fields.js';
 import type { QueryPanel } from './search-page.js';
+import { scriptedWindow } from './testing/scripted-window.js';
 
 const R = 'r:MAt2:0:pt1:ItemC1:0:sp1:region2:0:';
 const PANEL_ID = `${R}efqrp`;
@@ -74,24 +74,6 @@ const chosen = (attributes: [string, string, string][]) =>
       '</table></div>',
     `new AdfRichTable('${CHOSEN}',{})`,
   );
-
-/** A window that answers each event with the next response, recording the events. */
-const scriptedWindow = (responses: RichResponse[]) => {
-  const events: RichEvent[] = [];
-  const adfWindow: AdfWindow = {
-    homeHtml: '',
-    submit: async event => {
-      events.push(event);
-      const next = responses.shift();
-      if (!next) throw new Error(`unexpected event on ${event.source}`);
-      return next;
-    },
-    download: async () => {
-      throw new Error('no downloads');
-    },
-  };
-  return { adfWindow, events };
-};
 
 describe('the Add Fields dialog of attributes', () => {
   test('opens from the panel’s Add Fields button, processed under the panel', () => {

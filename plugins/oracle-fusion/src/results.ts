@@ -3,14 +3,11 @@ import { type RichResponse, viewportDeltas } from './adf-protocol.js';
 import type { AdfWindow } from './adf-window.js';
 import {
   clickEvent,
-  confirmCloseTabEvent,
   expandSectionEvent,
-  fetchPopupEvent,
-  findCloseTabWarning,
   findCollapsedSection,
   findDoneButton,
-  findPopupButton,
   findRowLink,
+  leaveTab,
   parseDetailFields,
 } from './detail-page.js';
 import {
@@ -275,13 +272,7 @@ export const closeDetailPage = async (
 ): Promise<RichResponse> => {
   const done = findDoneButton(detail);
   if (!done) throw ToolError.internal(`The Oracle Fusion detail page for ${linkText} has no Done button.`);
-  const left = await adfWindow.submit(clickEvent(done));
-  const warning = findCloseTabWarning(left);
-  if (!warning) return left;
-  const shown = await adfWindow.submit(fetchPopupEvent(warning));
-  const confirm = findPopupButton(shown, 'Yes');
-  if (!confirm) throw ToolError.internal('The Oracle Fusion close-tab warning has no Yes button.');
-  return adfWindow.submit(confirmCloseTabEvent(warning, confirm));
+  return leaveTab(adfWindow, clickEvent(done));
 };
 
 /**

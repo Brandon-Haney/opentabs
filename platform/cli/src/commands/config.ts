@@ -28,6 +28,8 @@ import {
 } from '../config.js';
 import { notifyServer } from '../notify-server.js';
 import { resolvePort } from '../parse-port.js';
+import { settingValueFromText } from '../setting-values.js';
+import { findPluginDir, readPluginConfigSchema } from './plugin.js';
 import { getMcpClientConfigs, printMcpClientConfigs } from './start.js';
 
 const handleConfigPath = (): void => {
@@ -191,7 +193,8 @@ const PORT_KEY = 'port';
 const SUPPORTED_KEYS = `Supported keys:
   tool-permission.<plugin>.<tool>   Set a per-tool permission (value: off | ask | auto)
   plugin-permission.<plugin>        Set a plugin-level default permission (value: off | ask | auto)
-  setting.<plugin>.<key>            Set a plugin setting (e.g., setting.sqlpad.instanceUrl)
+  setting.<plugin>.<key>            Set a plugin setting, typed by the plugin's settings (e.g., setting.sqlpad.instanceUrl)
+  setting.<plugin>.<key>.<name>     Set one named instance of a URL setting (e.g., setting.sqlpad.instanceUrl.staging)
   port                              Set the server port (value: 1-65535)
   localPlugins.add                  Add a local plugin path (value: absolute or relative path)
   localPlugins.remove               Remove a local plugin path (value: path to remove)
@@ -365,17 +368,98 @@ const handleSetPluginPermission = async (key: string, value: string, options: { 
   await notifyServer({ port: options.port, warnIfNotRunning: true });
 };
 
+/** Where a `setting.` key points: a plugin's setting, or one named instance of a URL setting. */
+interface SettingAddress {
+  pluginName: string;
+  settingKey: string;
+  /** The instance of a `url` setting, for `setting.<plugin>.<key>.<instance>`. */
+  instance?: string;
+}
+
+const parseSettingAddress = (key: string): SettingAddress | undefined => {
+  const [pluginName = '', settingKey = '', ...instanceParts] = key.slice(SETTING_PREFIX.length).split('.');
+  const instance = instanceParts.join('.');
+  if (pluginName === '' || settingKey === '' || (instanceParts.length > 0 && instance === '')) return undefined;
+  return { pluginName, settingKey, ...(instanceParts.length > 0 && { instance }) };
+};
+
+const exitWithSettingError = (message: string): never => {
+  console.error(pc.red(message));
+  process.exit(1);
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The value to store for a setting, typed by the plugin's configSchema: the
+ * server ignores a value whose shape does not match the field's type. A `url`
+ * setting is a map of named instances. Naming an instance sets that one; a
+ * bare URL replaces the map with a single instance named after its host.
+ */
+const storedSettingValue = async (
+  address: SettingAddress,
+  text: string,
+  current: unknown,
+): Promise<{ value: unknown; shown: string }> => {
+  const { pluginName, settingKey, instance } = address;
+  const plugin = await findPluginDir(pluginName);
+  if (!plugin) {
+    return exitWithSettingError(
+      `Plugin "${pluginName}" is not installed, so its settings are unknown. Install it first: opentabs plugin install ${pluginName}`,
+    );
+  }
+  const schema = (await readPluginConfigSchema(plugin.dir)) ?? {};
+  const definition = schema[settingKey];
+  if (!definition) {
+    const known = Object.keys(schema);
+    return exitWithSettingError(
+      known.length > 0
+        ? `Plugin "${pluginName}" has no setting "${settingKey}". Its settings: ${known.join(', ')}`
+        : `Plugin "${pluginName}" has no settings.`,
+    );
+  }
+  if (instance !== undefined && definition.type !== 'url') {
+    return exitWithSettingError(
+      `"${settingKey}" is a ${definition.type} setting; only URL settings have named instances.`,
+    );
+  }
+
+  const parsed = settingValueFromText(settingKey, definition, text);
+  if (!parsed.ok) return exitWithSettingError(parsed.error);
+  if (definition.type !== 'url') return { value: parsed.value, shown: String(parsed.value) };
+
+  const url = String(parsed.value);
+  const name = instance ?? new URL(url).host;
+  const instances = instance !== undefined && isPlainObject(current) ? current : {};
+  return { value: { ...instances, [name]: url }, shown: `${name} → ${url}` };
+};
+
+/** Remove a setting, or one named instance of a URL setting, pruning maps left empty. */
+const removeSetting = (settingsMap: Record<string, Record<string, unknown>>, address: SettingAddress): void => {
+  const { pluginName, settingKey, instance } = address;
+  const pluginSettings = settingsMap[pluginName];
+  if (!pluginSettings) return;
+  const current = pluginSettings[settingKey];
+  if (instance !== undefined && isPlainObject(current)) {
+    delete current[instance];
+    if (Object.keys(current).length === 0) delete pluginSettings[settingKey];
+  } else if (instance === undefined) {
+    delete pluginSettings[settingKey];
+  }
+  if (Object.keys(pluginSettings).length === 0) delete settingsMap[pluginName];
+};
+
 const handleSetSetting = async (key: string, value: string, options: { port?: number }): Promise<void> => {
-  const rest = key.slice(SETTING_PREFIX.length);
-  const dotIdx = rest.indexOf('.');
-  if (dotIdx === -1 || dotIdx === 0 || dotIdx === rest.length - 1) {
+  const address = parseSettingAddress(key);
+  if (!address) {
     console.error(pc.red(`Invalid key format: ${key}`));
-    console.error('Expected: setting.<plugin>.<key>');
+    console.error('Expected: setting.<plugin>.<key>, or setting.<plugin>.<key>.<instance> for a URL setting');
     console.error('Example: setting.sqlpad.instanceUrl');
     process.exit(1);
   }
-  const pluginName = rest.slice(0, dotIdx);
-  const settingKey = rest.slice(dotIdx + 1);
+  const { pluginName, settingKey, instance } = address;
+  const label = `${pluginName}.${settingKey}${instance !== undefined ? `.${instance}` : ''}`;
 
   const { config, configPath } = await loadConfig();
 
@@ -384,31 +468,19 @@ const handleSetSetting = async (key: string, value: string, options: { port?: nu
   }
   const settingsMap = config.settings as Record<string, Record<string, unknown>>;
 
+  let shown: string | undefined;
   if (value === '') {
-    // Empty string removes the key
-    if (settingsMap[pluginName]) {
-      delete settingsMap[pluginName][settingKey];
-      if (Object.keys(settingsMap[pluginName]).length === 0) {
-        delete settingsMap[pluginName];
-      }
-    }
-    if (Object.keys(settingsMap).length === 0) {
-      delete config.settings;
-    }
+    removeSetting(settingsMap, address);
   } else {
-    if (!settingsMap[pluginName]) {
-      settingsMap[pluginName] = {};
-    }
-    settingsMap[pluginName][settingKey] = value;
+    const stored = await storedSettingValue(address, value, settingsMap[pluginName]?.[settingKey]);
+    settingsMap[pluginName] = { ...settingsMap[pluginName], [settingKey]: stored.value };
+    shown = stored.shown;
   }
+  if (Object.keys(settingsMap).length === 0) delete config.settings;
 
   await atomicWriteConfig(configPath, `${JSON.stringify(config, null, 2)}\n`);
 
-  if (value === '') {
-    console.log(`${pluginName}.${settingKey}: ${pc.dim('(removed)')}`);
-  } else {
-    console.log(`${pluginName}.${settingKey}: ${pc.cyan(value)}`);
-  }
+  console.log(`${label}: ${shown === undefined ? pc.dim('(removed)') : pc.cyan(shown)}`);
   await notifyServer({ port: options.port, warnIfNotRunning: true });
 };
 
@@ -802,6 +874,8 @@ Examples:
   $ opentabs config set plugin-permission.slack auto
   $ opentabs config set plugin-permission.browser ask
   $ opentabs config set setting.sqlpad.instanceUrl https://sqlpad.example.com
+  $ opentabs config set setting.sqlpad.instanceUrl.staging https://sqlpad.staging.example.com
+  $ opentabs config set setting.oracle-fusion.keepSessionAlive true
   $ opentabs config set setting.sqlpad.instanceUrl ''   # remove a setting
   $ opentabs config set port 9515
   $ opentabs config set localPlugins.add /path/to/plugin

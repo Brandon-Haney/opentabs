@@ -34,6 +34,7 @@ import {
 import { notifyServer } from '../notify-server.js';
 import { parsePort, resolvePort } from '../parse-port.js';
 import { promptForMissingArgs, ScaffoldError, scaffoldPlugin } from '../scaffold.js';
+import { parseBooleanText, parseNumberText, parseUrlText } from '../setting-values.js';
 import { colorTabState } from './status.js';
 
 interface SpawnResult {
@@ -821,9 +822,8 @@ const promptField = async (
       const answer = await rl.question(prompt);
       if (answer.trim() === '' && hasCurrentValue) return currentValue as boolean;
       if (answer.trim() === '' && !required) return undefined;
-      const lower = answer.trim().toLowerCase();
-      if (['yes', 'y', 'true', '1'].includes(lower)) return true;
-      if (['no', 'n', 'false', '0'].includes(lower)) return false;
+      const answered = parseBooleanText(answer);
+      if (answered !== undefined) return answered;
       console.log(pc.red('  Enter yes or no.'));
     }
   }
@@ -840,8 +840,8 @@ const promptField = async (
         console.log(pc.red('  This field is required.'));
         continue;
       }
-      const num = Number(answer.trim());
-      if (!Number.isNaN(num)) return num;
+      const num = parseNumberText(answer);
+      if (num !== undefined) return num;
       console.log(pc.red('  Enter a valid number.'));
     }
   }
@@ -889,10 +889,8 @@ const promptField = async (
           console.log(pc.red('    URL is required.'));
           continue;
         }
-        try {
-          new URL(url);
-        } catch {
-          console.log(pc.red('    Invalid URL. Enter a valid URL (e.g., https://example.com).'));
+        if (parseUrlText(url) === undefined) {
+          console.log(pc.red('    Invalid URL. Enter an http(s) URL (e.g., https://example.com).'));
           continue;
         }
         break;

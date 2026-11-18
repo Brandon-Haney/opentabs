@@ -232,7 +232,7 @@ Stores user-provided configuration values for plugins that declare a `configSche
 Two CLI interfaces are available for configuring settings:
 
 - **Interactive:** `opentabs plugin configure <name>` — prompts for each field, shows current value as default, validates input.
-- **Scripted:** `opentabs config set setting.<plugin>.<key> <value>` — sets a single setting non-interactively. Pass an empty string to remove a key.
+- **Scripted:** `opentabs config set setting.<plugin>.<key> <value>` — sets a single setting non-interactively, typed as the plugin declares it (`true`/`false` for a yes/no setting, a number, one of a choice's options). A URL becomes the setting's one instance, named after its host; `setting.<plugin>.<key>.<instance> <url>` adds or replaces one named instance. Pass an empty string to remove a key or an instance.
 
 Settings are also configurable through the Chrome extension side panel, which shows a **Needs Setup** badge on plugins that have required fields unset.
 

@@ -692,8 +692,13 @@ opentabs config set <key> [value]
     </Table.Row>
     <Table.Row>
       <Table.Cell className="font-medium">`setting.<plugin>.<key>`</Table.Cell>
-      <Table.Cell>any</Table.Cell>
-      <Table.Cell>Set a plugin setting value. Pass an empty string to remove the key.</Table.Cell>
+      <Table.Cell>depends on the setting</Table.Cell>
+      <Table.Cell>Set a plugin setting. The value is read as the plugin declares the setting: `true`/`false` (or `yes`/`no`, `1`/`0`) for a yes/no setting, a number, one of a choice's options, or text. A URL replaces the setting's instances with one named after its host. Anything else is refused, as is a setting the plugin does not declare. Pass an empty string to remove the key.</Table.Cell>
+    </Table.Row>
+    <Table.Row>
+      <Table.Cell className="font-medium">`setting.<plugin>.<key>.<instance>`</Table.Cell>
+      <Table.Cell>URL</Table.Cell>
+      <Table.Cell>Add or replace one named instance of a URL setting, keeping the others. Pass an empty string to remove that instance.</Table.Cell>
     </Table.Row>
   </Table.Body>
 </Table>

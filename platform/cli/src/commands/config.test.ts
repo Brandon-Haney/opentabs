@@ -349,13 +349,50 @@ describe('handleSetSetting', () => {
   let exitSpy: MockInstance;
   const savedConfigDir = process.env.OPENTABS_CONFIG_DIR;
 
+  /** A config.json whose local plugins include one with a setting of every type. */
+  const writeConfig = (extra: Record<string, unknown> = {}): void => {
+    writeFileSync(
+      join(testDir, 'config.json'),
+      `${JSON.stringify({ localPlugins: [join(testDir, 'sqlpad')], ...extra })}\n`,
+      'utf-8',
+    );
+  };
+
+  const readSettings = async (): Promise<unknown> =>
+    (JSON.parse(await readFile(join(testDir, 'config.json'), 'utf-8')) as Record<string, unknown>).settings;
+
+  const expectRefused = async (key: string, value: string): Promise<void> => {
+    const before = await readFile(join(testDir, 'config.json'), 'utf-8');
+    await expect(handleSetSetting(key, value, {})).rejects.toThrow('process.exit(1)');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(await readFile(join(testDir, 'config.json'), 'utf-8')).toBe(before);
+  };
+
   beforeEach(() => {
     testDir = mkdtempSync(join(tmpdir(), 'opentabs-setsetting-test-'));
     process.env.OPENTABS_CONFIG_DIR = testDir;
-    writeFileSync(join(testDir, 'config.json'), `${JSON.stringify({ localPlugins: [] })}\n`, 'utf-8');
+    const pluginDir = join(testDir, 'sqlpad');
+    mkdirSync(join(pluginDir, 'dist'), { recursive: true });
+    writeFileSync(join(pluginDir, 'package.json'), JSON.stringify({ name: 'opentabs-plugin-sqlpad' }), 'utf-8');
+    writeFileSync(
+      join(pluginDir, 'dist', 'tools.json'),
+      JSON.stringify({
+        tools: [],
+        configSchema: {
+          instanceUrl: { type: 'url', label: 'Instance URL' },
+          keepAlive: { type: 'boolean', label: 'Keep alive' },
+          timeoutSeconds: { type: 'number', label: 'Timeout' },
+          region: { type: 'select', label: 'Region', options: ['us', 'eu'] },
+          workArea: { type: 'string', label: 'Work area' },
+        },
+      }),
+      'utf-8',
+    );
+    writeConfig();
     exitSpy = vi.spyOn(process, 'exit').mockImplementation((_code?: number | string | null) => {
       throw new Error(`process.exit(${_code ?? ''})`);
     });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -368,61 +405,87 @@ describe('handleSetSetting', () => {
     vi.restoreAllMocks();
   });
 
-  test('writes setting value to config.json under settings map', async () => {
+  test('stores a bare URL as the one instance, named after its host', async () => {
+    writeConfig({ settings: { sqlpad: { instanceUrl: { old: 'https://old.example.com' } } } });
+
     await handleSetSetting('setting.sqlpad.instanceUrl', 'https://sqlpad.example.com', {});
 
-    const config = JSON.parse(await readFile(join(testDir, 'config.json'), 'utf-8')) as Record<string, unknown>;
-    expect(config.settings).toEqual({ sqlpad: { instanceUrl: 'https://sqlpad.example.com' } });
+    expect(await readSettings()).toEqual({
+      sqlpad: { instanceUrl: { 'sqlpad.example.com': 'https://sqlpad.example.com' } },
+    });
   });
 
-  test('removes key when value is empty string', async () => {
-    writeFileSync(
-      join(testDir, 'config.json'),
-      `${JSON.stringify({ localPlugins: [], settings: { sqlpad: { instanceUrl: 'https://x.com' } } })}\n`,
-      'utf-8',
-    );
+  test('adds or replaces one named instance, keeping the others', async () => {
+    writeConfig({ settings: { sqlpad: { instanceUrl: { prod: 'https://sqlpad.example.com' } } } });
 
-    await handleSetSetting('setting.sqlpad.instanceUrl', '', {});
+    await handleSetSetting('setting.sqlpad.instanceUrl.staging', 'https://staging.example.com', {});
 
-    const config = JSON.parse(await readFile(join(testDir, 'config.json'), 'utf-8')) as Record<string, unknown>;
-    expect(config.settings).toBeUndefined();
+    expect(await readSettings()).toEqual({
+      sqlpad: { instanceUrl: { prod: 'https://sqlpad.example.com', staging: 'https://staging.example.com' } },
+    });
   });
 
-  test('removes plugin entry when last key is removed', async () => {
-    writeFileSync(
-      join(testDir, 'config.json'),
-      `${JSON.stringify({ localPlugins: [], settings: { sqlpad: { instanceUrl: 'https://x.com', apiKey: 'abc' } } })}\n`,
-      'utf-8',
-    );
+  test.each([
+    ['keepAlive', 'true', true],
+    ['keepAlive', 'No', false],
+    ['timeoutSeconds', '45', 45],
+    ['region', 'eu', 'eu'],
+    ['workArea', 'Store Operations', 'Store Operations'],
+  ])('stores %s = %s typed as the setting declares', async (key, text, stored) => {
+    await handleSetSetting(`setting.sqlpad.${key}`, text, {});
 
-    await handleSetSetting('setting.sqlpad.instanceUrl', '', {});
+    expect(await readSettings()).toEqual({ sqlpad: { [key]: stored } });
+  });
 
-    const config = JSON.parse(await readFile(join(testDir, 'config.json'), 'utf-8')) as Record<string, unknown>;
-    expect(config.settings).toEqual({ sqlpad: { apiKey: 'abc' } });
+  test.each([
+    ['a yes/no setting given another word', 'setting.sqlpad.keepAlive', 'maybe'],
+    ['a number setting given text', 'setting.sqlpad.timeoutSeconds', 'soon'],
+    ['an option the setting does not offer', 'setting.sqlpad.region', 'asia'],
+    ['a URL setting given something else', 'setting.sqlpad.instanceUrl', 'sqlpad.example.com'],
+    ['a named instance of a setting that is not a URL', 'setting.sqlpad.keepAlive.prod', 'true'],
+    ['a setting the plugin does not declare', 'setting.sqlpad.colour', 'red'],
+  ])('refuses %s, leaving config.json alone', async (_label, key, value) => {
+    await expectRefused(key, value);
+  });
+
+  test('refuses a plugin that is not installed', async () => {
+    await expectRefused('setting.not-a-real-plugin-xyz.instanceUrl', 'https://x.example.com');
+  });
+
+  test('removes a setting when the value is empty, even for a plugin no longer installed', async () => {
+    writeConfig({ settings: { gone: { instanceUrl: { prod: 'https://x.com' } } } });
+
+    await handleSetSetting('setting.gone.instanceUrl', '', {});
+
+    expect(await readSettings()).toBeUndefined();
+  });
+
+  test('removes one named instance, then the setting once no instance is left', async () => {
+    writeConfig({
+      settings: { sqlpad: { keepAlive: true, instanceUrl: { prod: 'https://a.com', staging: 'https://b.com' } } },
+    });
+
+    await handleSetSetting('setting.sqlpad.instanceUrl.staging', '', {});
+    expect(await readSettings()).toEqual({ sqlpad: { keepAlive: true, instanceUrl: { prod: 'https://a.com' } } });
+
+    await handleSetSetting('setting.sqlpad.instanceUrl.prod', '', {});
+    expect(await readSettings()).toEqual({ sqlpad: { keepAlive: true } });
   });
 
   test('exits with code 1 for invalid key format (missing setting key)', async () => {
-    await expect(handleSetSetting('setting.sqlpad', 'value', {})).rejects.toThrow('process.exit(1)');
-    expect(exitSpy).toHaveBeenCalledWith(1);
+    await expectRefused('setting.sqlpad', 'value');
   });
 
-  test('exits with code 1 for invalid key format (missing plugin name)', async () => {
-    await expect(handleSetSetting('setting..key', 'value', {})).rejects.toThrow('process.exit(1)');
-    expect(exitSpy).toHaveBeenCalledWith(1);
+  test('exits with code 1 for invalid key format (missing plugin name or instance)', async () => {
+    await expectRefused('setting..key', 'value');
+    await expectRefused('setting.sqlpad.instanceUrl.', 'https://x.example.com');
   });
 
   test('preserves existing settings for other plugins', async () => {
-    writeFileSync(
-      join(testDir, 'config.json'),
-      `${JSON.stringify({ localPlugins: [], settings: { other: { key: 'val' } } })}\n`,
-      'utf-8',
-    );
+    writeConfig({ settings: { other: { key: 'val' } } });
 
-    await handleSetSetting('setting.sqlpad.instanceUrl', 'https://sqlpad.example.com', {});
+    await handleSetSetting('setting.sqlpad.keepAlive', 'yes', {});
 
-    const config = JSON.parse(await readFile(join(testDir, 'config.json'), 'utf-8')) as Record<string, unknown>;
-    const settings = config.settings as Record<string, Record<string, unknown>>;
-    expect(settings.other).toEqual({ key: 'val' });
-    expect(settings.sqlpad).toEqual({ instanceUrl: 'https://sqlpad.example.com' });
+    expect(await readSettings()).toEqual({ other: { key: 'val' }, sqlpad: { keepAlive: true } });
   });
 });

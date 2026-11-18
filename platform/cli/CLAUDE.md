@@ -14,9 +14,9 @@ platform/cli/src/
 
 ## Plugin Settings Commands
 
-**`opentabs plugin configure <name>`**: Interactive CLI command that prompts the user for each field defined in the plugin's `configSchema`. Shows the current value as a default (press Enter to keep). Validates URL fields with `new URL()`, select fields by allowed options, boolean fields (yes/no), and number fields. Saves to `config.json` under `settings.<pluginShortName>` and notifies the server via `POST /reload`.
+**`opentabs plugin configure <name>`**: Interactive CLI command that prompts the user for each field defined in the plugin's `configSchema`. Shows the current value as a default (press Enter to keep). Validates URL fields as http(s) URLs, select fields by allowed options, boolean fields (yes/no), and number fields, with the parsers in `setting-values.ts`. Saves to `config.json` under `settings.<pluginShortName>` and notifies the server via `POST /reload`.
 
-**`opentabs config set setting.<plugin>.<key> <value>`**: Non-interactive counterpart. Sets a single setting value. Pass an empty string to remove the key. Updated `config show` output includes a `settings` section; `config show --json` includes settings in the JSON output.
+**`opentabs config set setting.<plugin>.<key> <value>`**: Non-interactive counterpart. Sets a single setting value, typed by the plugin's `configSchema` (read from its `dist/tools.json` via `findPluginDir`) because the server ignores a value whose shape does not match the field type: `boolean` from yes/no words, `number`, `select` options, `string` as given. A `url` setting is a name → URL map: a bare URL replaces it with one instance named after the URL's host, and `setting.<plugin>.<key>.<instance> <url>` adds or replaces one instance. Text parsing is shared with the interactive prompt in `setting-values.ts`. An unknown plugin or setting, or a value that does not fit, exits 1 without writing. Pass an empty string to remove the key (or the instance); removal needs no installed plugin. Updated `config show` output includes a `settings` section; `config show --json` includes settings in the JSON output.
 
 **`opentabs plugin list`**: Shows a `⚙ needs setup` indicator (yellow) for plugins with a `configSchema` that has required fields not yet configured, as reported by the `/health` endpoint's `pluginDetails[].needsSetup` field.
 

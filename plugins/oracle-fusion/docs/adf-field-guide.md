@@ -89,6 +89,27 @@ When the Fusion session itself ends, the tabs still look signed in (the ADF clie
 but `GET FuseWelcome` answers with the identity service's auto-submitting sign-in form instead
 of the loopback page. The plugin reports that as needing a sign-in.
 
+## Session timeouts
+
+Every classic page runs ADF's `AdfSessionTimeoutHelper` (`AdfPage.PAGE.__getSessionTimeoutHelper()`),
+with the server's session timeout (30 minutes here) and a two-minute warning. The session's
+expiry is shared between tabs in localStorage, under
+`oracle.adfinternal.view.rich.sessionKey_<AdfPage.PAGE.getSessionIdentifier()>`, and the last
+click or keypress under `userActivityKey_<id>`. When the warning timer fires, a page that saw
+activity calls `_extendSessionInServer()` (a GET of the page URL plus `_afrTS=<now>`, then a
+new shared expiry); one that did not shows the warning, then "Page Expired", then
+`location.replace(FuseWelcome)`. The plugin's background-window traffic reaches the server but
+never this timer, so it does not stop the page expiring. `session-keep-alive.ts` calls the same
+`_extendSessionInServer()` once the shared expiry is five minutes away, when the
+`keepSessionAlive` setting is on. No extension outlasts the identity service's own session
+limit; one session ended after about 8¾ hours under a call every few seconds.
+
+**Never open the bare `/fscmUI/` to sign back in.** With a live session it loops back once and
+lands on the home page, but straight after an identity-service sign-in it reloads about once a
+second (`?_adf.ctrl-state=…&_afrLoop=<new each time>`, never a window id) for as long as the tab
+stays open. The sign-in itself returns to `FuseWelcome`, which is why the package declares
+`"entryPath": "/fscmUI/faces/FuseWelcome"` for session recovery.
+
 ## State that belongs to the session, not the window
 
 Some choices are stored per user session, so a change in the plugin's window shows up in the
@@ -290,6 +311,7 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
 | `inventory-transactions.ts` | The Review Completed Transactions screen and its criteria |
 | `subinventory-transfer.ts` | Create Subinventory Transfer: the form, entering and checking lines, Submit, matching the posted pairs |
 | `bi-publisher.ts` | BI Publisher reports: run with parameters, poll, parse HTML output |
+| `session-keep-alive.ts` | Extending the page's ADF session before it expires, when `keepSessionAlive` is on |
 | `rgn.ts` | The RGN reports (R-077 stages, return bank, unmatched credits, dashboard; R-442 print) |
 | `inventory.ts`, `procurement.ts` | Work-area tile settings, task categories and Manage Orders criteria |
 | `tools/schemas.ts` | Output schemas and row mappers for every tool |

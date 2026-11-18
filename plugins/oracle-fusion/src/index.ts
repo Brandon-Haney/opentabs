@@ -3,6 +3,7 @@ import { getPageGlobal, OpenTabsPlugin, waitUntil } from '@opentabs-dev/plugin-s
 import { INVENTORY_WORK_AREA_SETTING, INVENTORY_WORK_AREA_SETTING_LABEL } from './inventory.js';
 import { PURCHASE_ORDERS_WORK_AREA_SETTING, PURCHASE_ORDERS_WORK_AREA_SETTING_LABEL } from './procurement.js';
 import { PRODUCT_WORK_AREA_SETTING, PRODUCT_WORK_AREA_SETTING_LABEL } from './product-information.js';
+import { KEEP_SESSION_ALIVE_SETTING, startSessionKeepAlive } from './session-keep-alive.js';
 import { closePoLines } from './tools/close-po-lines.js';
 import { createSubinventoryTransfer } from './tools/create-subinventory-transfer.js';
 import { findItemsByGtin } from './tools/find-items-by-gtin.js';
@@ -69,6 +70,15 @@ class OracleFusionPlugin extends OpenTabsPlugin {
       required: false,
       placeholder: 'Product Information Management',
     },
+    [KEEP_SESSION_ALIVE_SETTING]: {
+      type: 'boolean' as const,
+      label: 'Keep the session alive',
+      description:
+        'Extend the Fusion session from each open Fusion page shortly before it would time out, the way the page ' +
+        'does when you click in it, so an idle page stays signed in. It cannot outlast the longest session your ' +
+        'identity provider allows. Off by default.',
+      required: false,
+    },
   };
   readonly tools: ToolDefinition[] = [
     closePoLines,
@@ -88,6 +98,17 @@ class OracleFusionPlugin extends OpenTabsPlugin {
     searchRgns,
     searchUnidentifiedCredits,
   ];
+
+  private stopSessionKeepAlive: (() => void) | undefined;
+
+  override onActivate(): void {
+    this.stopSessionKeepAlive = startSessionKeepAlive();
+  }
+
+  override onDeactivate(): void {
+    this.stopSessionKeepAlive?.();
+    this.stopSessionKeepAlive = undefined;
+  }
 
   async isReady(): Promise<boolean> {
     if (isSignedIn()) return true;

@@ -29,6 +29,7 @@ Configure settings via `opentabs plugin configure oracle-fusion` or the side pan
 | `inventoryWorkArea` | string | No | Label of the home page tile that opens the Inventory Management work area. Set this when your organization has renamed the tile. Defaults to Inventory Management. |
 | `purchaseOrdersWorkArea` | string | No | Label of the home page tile that opens the Purchase Orders work area. Set this when your organization has renamed the tile. Defaults to Purchase Orders. |
 | `productWorkArea` | string | No | Label of the home page tile that opens the Product Information Management work area, where items and their GTINs are managed. Set this when your organization has renamed the tile. Defaults to Product Information Management. |
+| `keepSessionAlive` | boolean | No | Extend the Fusion session from each open Fusion page shortly before it would time out, the way the page does when you click in it, so an idle page stays signed in. It cannot outlast the longest session your identity provider allows. Off by default. |
 
 ## Tools (16)
 
@@ -84,6 +85,7 @@ MIT
 ## Notes
 
 - **Which tab to open.** Sign in to your own Fusion instance (`https://<your-instance>.oraclecloud.com/fscmUI/faces/FuseWelcome`) and keep any classic Fusion page open, such as the home page or a work area.
+- **Staying signed in.** A Fusion page times out after 30 minutes without a click or keypress: it warns, shows "Page Expired" and loads the home page again, which asks you to sign in once the server session has ended. With `keepSessionAlive` on (`opentabs config set setting.oracle-fusion.keepSessionAlive true`, or the side panel; a page already open picks it up when it next loads), each open Fusion page extends the session about five minutes before it would expire, the same request the page sends when you are active, so an idle page stays signed in for as long as it is open. Fusion shares the expiry between tabs, so with several pages open only one extends it each time. It cannot outlast the longest session your identity provider allows, and a page Chrome has frozen or discarded runs nothing. When the session has ended anyway and OpenTabs session recovery is on, recovery opens the home page (`/fscmUI/faces/FuseWelcome`) on your instance in a background tab.
 - **Searches run in a background session.** The plugin opens its own Fusion window on the server and searches there, so the page you are looking at does not change while a tool runs.
 - **Your Fusion permissions apply.** The plugin reaches only the work areas and tasks your account can open, and returns the columns your results table shows. Columns you add to the table appear under `additional_columns`.
 - **English labels.** Search fields and result columns are matched by their English labels, so the Fusion session language must be English.

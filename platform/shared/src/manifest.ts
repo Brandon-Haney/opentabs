@@ -35,6 +35,13 @@ interface PluginOpentabsField {
   readonly urlPatterns: string[];
   readonly excludePatterns?: string[];
   readonly homepage?: string;
+  /**
+   * Optional path of the page that opens the site on the host the user signs in to
+   * (e.g., "/fscmUI/faces/FuseWelcome"), for a plugin whose site lives on a host
+   * of the user's own and so has no homepage. Session recovery opens it on the
+   * host the plugin was last ready on.
+   */
+  readonly entryPath?: string;
   readonly configSchema?: ConfigSchema;
   /**
    * Optional path to a TypeScript source file that runs at `document_start`
@@ -233,6 +240,18 @@ const parsePluginPackageJson = (json: unknown, sourcePath: string): Result<Plugi
     parsedHomepage = homepage;
   }
 
+  // Parse entryPath (optional) — a path on the plugin's host, not a URL
+  const entryPath = ot.entryPath;
+  let parsedEntryPath: string | undefined;
+  if (entryPath !== undefined) {
+    if (typeof entryPath !== 'string' || !entryPath.startsWith('/') || entryPath.startsWith('//')) {
+      return err(
+        `Invalid package.json at ${sourcePath}: "opentabs.entryPath" must be a path starting with a single "/" (e.g., "/app/home")`,
+      );
+    }
+    parsedEntryPath = entryPath;
+  }
+
   // Parse preScript (optional) — relative path to a .ts file
   const preScript = ot.preScript;
   let parsedPreScript: string | undefined;
@@ -274,6 +293,7 @@ const parsePluginPackageJson = (json: unknown, sourcePath: string): Result<Plugi
       urlPatterns: urlPatterns as string[],
       ...(parsedExcludePatterns ? { excludePatterns: parsedExcludePatterns } : {}),
       ...(parsedHomepage ? { homepage: parsedHomepage } : {}),
+      ...(parsedEntryPath ? { entryPath: parsedEntryPath } : {}),
       ...(parsedConfigSchema ? { configSchema: parsedConfigSchema } : {}),
       ...(parsedPreScript ? { preScript: parsedPreScript } : {}),
       ...(parsedPreScriptFrameMatches && parsedPreScriptFrameMatches.length > 0

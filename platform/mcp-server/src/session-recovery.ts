@@ -12,11 +12,13 @@
  * so a tab the user is working in (a call, an unsaved form) is never
  * disturbed. The tab opens at the plugin's homepage, or at the site the plugin
  * was last ready on when that is the user's own host (see `recoveryUrl`). The
- * session counts as recovered only when the page loaded without an HTTP error
- * and the adapter reports ready. A page that answers with an error is closed
- * and reported as SITE_UNAVAILABLE. When the new tab does not become ready (the
- * site is waiting on an interactive sign-in), the tab is left open for the user
- * and the call fails with a structured NEEDS_LOGIN error naming the site and URL.
+ * session counts as recovered only when the page settled (stayed on one
+ * address, loaded, for a few seconds), loaded without an HTTP error, and the
+ * adapter reports ready. A page that answers with an error, or that keeps
+ * reloading without settling, is closed and reported as SITE_UNAVAILABLE. When
+ * the new tab does not become ready (the site is waiting on an interactive
+ * sign-in), the tab is left open for the user and the call fails with a
+ * structured NEEDS_LOGIN error naming the site and URL.
  *
  * Recovery on failing calls is opt-in (config `sessionRecovery`), because it
  * trades a fast, precise failure for a wait of up to a minute: the right call
@@ -42,11 +44,26 @@ export const RECOVERY_READY_TIMEOUT_MS = 60_000;
 const RECOVERY_POLL_INTERVAL_MS = 500;
 
 /**
- * After a recovery ends at a sign-in page, further calls report NEEDS_LOGIN
- * for this long without opening another tab, so a run of failing calls leaves
- * one tab for the user rather than one per call.
+ * How long a recovery tab must stay on one address, with its adapter ready, to
+ * count as loaded. A page can report ready on every load while it keeps
+ * navigating, so a ready report alone does not mean the page has settled.
  */
-export const NEEDS_LOGIN_COOLDOWN_MS = 10 * 60_000;
+export const RECOVERY_SETTLE_MS = 3_000;
+
+/**
+ * Navigations after which a recovery tab that has not settled is taken to be
+ * reloading in a loop. Signing in takes a handful of redirects and then waits
+ * on a page; a page that cannot finish loading can reload about once a second
+ * for as long as the tab stays open.
+ */
+export const RECOVERY_LOOP_NAVIGATIONS = 20;
+
+/**
+ * After a recovery ends at a sign-in page or in a reload loop, further calls
+ * report the same outcome for this long without opening another tab, so a run
+ * of failing calls leaves one tab for the user rather than one per call.
+ */
+export const RECOVERY_COOLDOWN_MS = 10 * 60_000;
 
 const SESSION_URLS_FILE = 'session-urls.json';
 const SESSION_URLS_WRITE_DELAY_MS = 2_000;
@@ -59,7 +76,12 @@ export type RecoveryOutcome =
   | { kind: 'needs_login'; url: string; tabId?: number; reason: string }
   /** The page answered with an HTTP error; recovery closed the tab it opened. */
   | { kind: 'page_error'; url: string; status: number }
+  /** The page kept navigating without settling; recovery closed the tab it opened. */
+  | { kind: 'reload_loop'; url: string; navigations: number }
   | { kind: 'no_url' };
+
+/** A recovery that another attempt soon after would only repeat. */
+export type StalledRecovery = Extract<RecoveryOutcome, { kind: 'needs_login' | 'reload_loop' }>;
 
 /** Per-server recovery state, kept on ServerState. */
 export interface SessionRecoveryState {
@@ -72,8 +94,8 @@ export interface SessionRecoveryState {
   writeTimer: ReturnType<typeof setTimeout> | null;
   /** One recovery per plugin at a time; concurrent failing calls share it. */
   inFlight: Map<string, Promise<RecoveryOutcome>>;
-  /** Plugin name → the last recovery that ended at a sign-in page. */
-  needsLogin: Map<string, { at: number; outcome: Extract<RecoveryOutcome, { kind: 'needs_login' }> }>;
+  /** Plugin name → the last recovery that stalled, at a sign-in page or in a reload loop. */
+  stalled: Map<string, { at: number; outcome: StalledRecovery }>;
 }
 
 /**
@@ -124,9 +146,11 @@ const patternPathPrefix = (pattern: string): string => {
  * fixed path among the plugin's URL patterns that the tab is under. A tab's own
  * path names one record or message, and some sites redirect their root outside
  * the plugin's patterns (Oracle Fusion's root leads to a page the plugin does
- * not match, `/fscmUI/` to its home). A fixed path can also be a kind of link
- * with no page of its own (SharePoint's `/:x:/` before a file's id), which is
- * why `recoveryUrl` prefers a homepage to it.
+ * not match). A fixed path need not be a page that works on its own: it can be
+ * a kind of link (SharePoint's `/:x:/` before a file's id), or a page that loads
+ * only with a live session (Fusion's `/fscmUI/` reloads in a loop after a
+ * sign-in). That is why `recoveryUrl` prefers a homepage or a declared entry
+ * path to it.
  */
 const siteUrl = (tabUrl: string, urlPatterns: string[]): string | undefined => {
   const page = pageUrl(tabUrl);
@@ -183,12 +207,12 @@ export const rememberReadyTab = (state: ServerState, pluginName: string, mapping
 };
 
 /**
- * Record that a call to the plugin succeeded, ending any sign-in cooldown. A
+ * Record that a call to the plugin succeeded, ending any recovery cooldown. A
  * ready tab alone does not end it: a tab whose server session has expired
  * still reports ready, which is how the failure arose in the first place.
  */
 export const markSessionWorking = (state: ServerState, pluginName: string): void => {
-  state.sessionRecovery.needsLogin.delete(pluginName);
+  state.sessionRecovery.stalled.delete(pluginName);
 };
 
 /**
@@ -198,15 +222,18 @@ export const markSessionWorking = (state: ServerState, pluginName: string): void
  * is the root of another host: the user's own instance, or the work edition of
  * a site whose homepage is the consumer one. A host's root is always a page,
  * while a fixed path from a URL pattern may not be. Without a homepage, the
- * site last seen ready is the only address known, fixed path included.
+ * site last seen ready is the only address known. Wherever recovery opens that
+ * site, a plugin's declared entry path (`opentabs.entryPath`) takes the place
+ * of the site's own path, so the tab opens the page the site is entered by.
  */
 export const recoveryUrl = async (state: ServerState, plugin: RegisteredPlugin): Promise<string | undefined> => {
   await ensureLoaded(state.sessionRecovery);
   const lastSite = state.sessionRecovery.urls.get(plugin.name);
-  const homepage = plugin.homepage ? pageUrl(plugin.homepage) : undefined;
-  if (!homepage) return lastSite;
   const site = lastSite ? pageUrl(lastSite) : undefined;
-  return site && site.pathname === '/' && site.origin !== homepage.origin ? site.href : homepage.href;
+  const entryOn = (host: URL): string => (plugin.entryPath ? new URL(plugin.entryPath, host.origin).href : host.href);
+  const homepage = plugin.homepage ? pageUrl(plugin.homepage) : undefined;
+  if (!homepage) return site ? entryOn(site) : undefined;
+  return site && site.pathname === '/' && site.origin !== homepage.origin ? entryOn(site) : homepage.href;
 };
 
 const isTabReady = (state: ServerState, pluginName: string, tabId: number): boolean =>
@@ -214,33 +241,78 @@ const isTabReady = (state: ServerState, pluginName: string, tabId: number): bool
     .get(pluginName)
     ?.tabs.some(tab => tab.tabId === tabId && tab.ready) ?? false;
 
-const waitForReadyTab = async (state: ServerState, pluginName: string, tabId: number): Promise<boolean> => {
+/** What the browser reports about the page in a tab. */
+interface TabPage {
+  url: string;
+  /** Whether the page has finished loading. */
+  loaded: boolean;
+  /**
+   * The HTTP status the page answered with when it loaded, or null when the
+   * browser cannot say. An adapter may report ready from the URL alone, so an
+   * error page can look ready.
+   */
+  httpStatus: number | null;
+}
+
+/** The page in a tab, or null when the browser cannot say. */
+const readTabPage = async (state: ServerState, tabId: number): Promise<TabPage | null> => {
+  try {
+    const info = (await dispatchToExtension(state, 'browser.getTabInfo', { tabId })) as {
+      url?: unknown;
+      status?: unknown;
+      httpStatus?: unknown;
+    };
+    if (typeof info?.url !== 'string') return null;
+    return {
+      url: info.url,
+      loaded: info.status === 'complete',
+      httpStatus: typeof info.httpStatus === 'number' ? info.httpStatus : null,
+    };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * How a recovery tab ended up: settled on a page, still not settled when the
+ * wait ran out (often a sign-in page that is not ready), or reloading in a loop.
+ */
+type Settling =
+  | { kind: 'settled'; page: TabPage | null }
+  | { kind: 'not_settled'; page: TabPage | null }
+  | { kind: 'reloading'; navigations: number };
+
+/**
+ * Wait for a recovery tab to settle: its adapter ready and its page left on one
+ * address, loaded, for RECOVERY_SETTLE_MS. A page that keeps navigating has not
+ * settled however often it reports ready; once it has navigated more than
+ * RECOVERY_LOOP_NAVIGATIONS times it is taken to be reloading in a loop. When
+ * the browser cannot say where the tab is, readiness alone decides.
+ */
+const waitForSettledTab = async (state: ServerState, pluginName: string, tabId: number): Promise<Settling> => {
   const deadline = Date.now() + RECOVERY_READY_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (isTabReady(state, pluginName, tabId)) return true;
+  let address: string | undefined;
+  let since = Date.now();
+  let navigations = 0;
+  for (;;) {
+    const page = await readTabPage(state, tabId);
+    if (page && page.url !== address) {
+      if (address !== undefined) navigations++;
+      address = page.url;
+      since = Date.now();
+    }
+    if (navigations > RECOVERY_LOOP_NAVIGATIONS) return { kind: 'reloading', navigations };
+    const steady = page === null || (page.loaded && Date.now() - since >= RECOVERY_SETTLE_MS);
+    if (steady && isTabReady(state, pluginName, tabId)) return { kind: 'settled', page };
+    if (Date.now() >= deadline) return { kind: 'not_settled', page };
     await new Promise(resolve => setTimeout(resolve, RECOVERY_POLL_INTERVAL_MS));
   }
-  return isTabReady(state, pluginName, tabId);
 };
 
 const openRecoveryTab = async (state: ServerState, url: string): Promise<number> => {
   const opened = (await dispatchToExtension(state, 'browser.openTab', { url, active: false })) as { id?: unknown };
   if (typeof opened?.id !== 'number') throw new Error('the browser did not report the new tab');
   return opened.id;
-};
-
-/**
- * The HTTP status a tab's page answered with when it loaded, or null when the
- * browser cannot say. An adapter may report ready from the URL alone, so an
- * error page can look ready.
- */
-const loadedPageStatus = async (state: ServerState, tabId: number): Promise<number | null> => {
-  try {
-    const info = (await dispatchToExtension(state, 'browser.getTabInfo', { tabId })) as { httpStatus?: unknown };
-    return typeof info?.httpStatus === 'number' ? info.httpStatus : null;
-  } catch {
-    return null;
-  }
 };
 
 /** HTTP statuses that ask for credentials: the page is a sign-in, not a missing or broken one. */
@@ -272,8 +344,16 @@ const runRecovery = async (
   log.info(`Session recovery: opened tab ${tabId} for ${plugin.name} at ${url}`);
 
   onStatus(`Waiting for ${plugin.displayName} to sign in`);
-  const ready = await waitForReadyTab(state, plugin.name, tabId);
-  const status = await loadedPageStatus(state, tabId);
+  const settling = await waitForSettledTab(state, plugin.name, tabId);
+  if (settling.kind === 'reloading') {
+    log.info(
+      `Session recovery: ${url} kept reloading for ${plugin.name} (${settling.navigations} navigations); closing tab ${tabId}`,
+    );
+    await closeRecoveryTab(state, tabId);
+    return { kind: 'reload_loop', url, navigations: settling.navigations };
+  }
+  const ready = settling.kind === 'settled';
+  const status = settling.page?.httpStatus ?? null;
   const signInStatus = status !== null && SIGN_IN_STATUSES.has(status);
   if (status !== null && status >= 400 && !signInStatus) {
     log.info(`Session recovery: ${url} answered HTTP ${status} for ${plugin.name}; closing tab ${tabId}`);
@@ -291,20 +371,16 @@ const runRecovery = async (
   };
 };
 
-/** Start the sign-in cooldown for a plugin whose site is waiting on an interactive sign-in. */
-export const recordNeedsLogin = (
-  state: ServerState,
-  pluginName: string,
-  outcome: Extract<RecoveryOutcome, { kind: 'needs_login' }>,
-): void => {
-  state.sessionRecovery.needsLogin.set(pluginName, { at: Date.now(), outcome });
+/** Start the cooldown for a plugin whose recovery stalled, at a sign-in page or in a reload loop. */
+export const recordStalledRecovery = (state: ServerState, pluginName: string, outcome: StalledRecovery): void => {
+  state.sessionRecovery.stalled.set(pluginName, { at: Date.now(), outcome });
 };
 
 /**
- * Open the plugin's site in a new background tab and wait for its adapter to
- * become ready. Concurrent callers for one plugin share a single recovery, and
- * a recovery that recently ended at a sign-in page is reported again without
- * opening another tab.
+ * Open the plugin's site in a new background tab and wait for it to settle with
+ * its adapter ready. Concurrent callers for one plugin share a single recovery,
+ * and a recovery that recently stalled is reported again without opening
+ * another tab.
  */
 export const recoverSession = (
   state: ServerState,
@@ -312,15 +388,17 @@ export const recoverSession = (
   onStatus: (message: string) => void = () => {},
 ): Promise<RecoveryOutcome> => {
   const recovery = state.sessionRecovery;
-  const recent = recovery.needsLogin.get(plugin.name);
-  if (recent && Date.now() - recent.at < NEEDS_LOGIN_COOLDOWN_MS) return Promise.resolve(recent.outcome);
+  const recent = recovery.stalled.get(plugin.name);
+  if (recent && Date.now() - recent.at < RECOVERY_COOLDOWN_MS) return Promise.resolve(recent.outcome);
 
   const running = recovery.inFlight.get(plugin.name);
   if (running) return running;
 
   const outcome = runRecovery(state, plugin, onStatus)
     .then(result => {
-      if (result.kind === 'needs_login') recordNeedsLogin(state, plugin.name, result);
+      if (result.kind === 'needs_login' || result.kind === 'reload_loop') {
+        recordStalledRecovery(state, plugin.name, result);
+      }
       return result;
     })
     .finally(() => recovery.inFlight.delete(plugin.name));
@@ -339,7 +417,7 @@ export interface RecoveryFailure {
 /**
  * Describe a recovery that left no usable tab: NEEDS_LOGIN when the site waits
  * on a sign-in or there is no address to open, SITE_UNAVAILABLE when the page
- * recovery opened answered with an HTTP error.
+ * recovery opened answered with an HTTP error or kept reloading.
  */
 export const describeRecoveryFailure = (
   plugin: RegisteredPlugin,
@@ -366,6 +444,26 @@ export const describeRecoveryFailure = (
           ...site,
           url: outcome.url,
           httpStatus: outcome.status,
+        },
+      ),
+    };
+  }
+
+  if (outcome.kind === 'reload_loop') {
+    return {
+      code: 'SITE_UNAVAILABLE',
+      category: 'internal',
+      text: withBlock(
+        `[ERROR code=SITE_UNAVAILABLE category=internal retryable=false] ${plugin.displayName} could not be ` +
+          `reopened: ${outcome.url} kept reloading (${outcome.navigations} navigations without settling), so ` +
+          `recovery closed the tab it opened. Sign in to ${plugin.displayName} in the browser, then try again.`,
+        {
+          code: 'SITE_UNAVAILABLE',
+          category: 'internal',
+          retryable: false,
+          ...site,
+          url: outcome.url,
+          navigations: outcome.navigations,
         },
       ),
     };

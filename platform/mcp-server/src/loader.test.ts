@@ -331,6 +331,24 @@ describe('loadPlugin', () => {
     }
   });
 
+  test("carries the package's entry path, and leaves it undefined when absent", async () => {
+    const withEntry = join(tmpDir, 'with-entry-path');
+    const withoutEntry = join(tmpDir, 'without-entry-path');
+    writePlugin(
+      withEntry,
+      validPackageJson({
+        opentabs: { ...validPackageJson().opentabs, entryPath: '/app/home' },
+      }),
+    );
+    writePlugin(withoutEntry, validPackageJson());
+
+    const loaded = await loadPlugin(withEntry, 'local');
+    const plain = await loadPlugin(withoutEntry, 'local');
+
+    expect(loaded.ok && loaded.value.entryPath).toBe('/app/home');
+    expect(plain.ok && plain.value.entryPath).toBeUndefined();
+  });
+
   test('preserves tool group field through full load', async () => {
     const pluginDir = join(tmpDir, 'with-group');
     writePlugin(pluginDir, validPackageJson(), [

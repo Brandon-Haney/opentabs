@@ -36,7 +36,7 @@ import {
   classifySessionFailure,
   describeRecoveryFailure,
   markSessionWorking,
-  recordNeedsLogin,
+  recordStalledRecovery,
   recoverSession,
 } from './session-recovery.js';
 import type { CachedBrowserTool, RegisteredPlugin, ServerState, ToolLookupEntry } from './state.js';
@@ -445,7 +445,7 @@ vi.mock('./session-recovery.js', () => ({
   classifySessionFailure: vi.fn(),
   describeRecoveryFailure: vi.fn(),
   markSessionWorking: vi.fn(),
-  recordNeedsLogin: vi.fn(),
+  recordStalledRecovery: vi.fn(),
   recoverSession: vi.fn(),
 }));
 
@@ -3431,7 +3431,7 @@ describe('handlePluginToolCall — session recovery', () => {
     vi.mocked(dispatchToExtension).mockReset();
     vi.mocked(classifySessionFailure).mockReset();
     vi.mocked(recoverSession).mockReset();
-    vi.mocked(recordNeedsLogin).mockReset();
+    vi.mocked(recordStalledRecovery).mockReset();
     vi.mocked(markSessionWorking).mockReset();
     vi.mocked(appendAuditEntry).mockClear();
     vi.mocked(describeRecoveryFailure)
@@ -3501,7 +3501,7 @@ describe('handlePluginToolCall — session recovery', () => {
     const result = await call(stateWithPlugin());
 
     expect(result.isError).toBe(true);
-    expect(recordNeedsLogin).toHaveBeenCalledWith(
+    expect(recordStalledRecovery).toHaveBeenCalledWith(
       expect.anything(),
       'testplugin',
       expect.objectContaining({ kind: 'needs_login', url: 'https://x.test/', tabId: 7 }),

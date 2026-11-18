@@ -621,6 +621,19 @@ The scaffolder already sets up the right fields. Verify these are present:
 
 The `opentabs-plugin-*` naming convention and `opentabs-plugin` keyword enable automatic discovery — users find your plugin with `opentabs plugin search`.
 
+If every user of your app signs in on a host of their own (`https://<company>.example.com`), your plugin has no single homepage. Add `entryPath` to tell OpenTabs which page that host is entered by:
+
+```json
+{
+  "opentabs": {
+    "urlPatterns": ["*://*.example.com/app/*"],
+    "entryPath": "/app/home"
+  }
+}
+```
+
+When [session recovery](/docs/reference/configuration) reopens the site, it opens that path on the host the user was last signed in on. Without it, recovery opens the fixed part of your URL pattern (`/app/`), which not every app can load on its own. `entryPath` must start with a single `/`.
+
 ### Publish
 
 ```bash

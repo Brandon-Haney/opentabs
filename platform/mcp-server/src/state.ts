@@ -103,6 +103,8 @@ export interface RegisteredPlugin {
   urlPatterns: string[];
   excludePatterns: string[];
   homepage?: string;
+  /** Path of the page that opens the site on the user's own host; session recovery opens it there */
+  entryPath?: string;
   iife: string;
   tools: ManifestTool[];
   /** How this plugin was discovered: 'npm' (global auto-discovery) or 'local' (config localPlugins) */
@@ -403,7 +405,7 @@ export const createState = (): ServerState => ({
     loaded: null,
     writeTimer: null,
     inFlight: new Map(),
-    needsLogin: new Map(),
+    stalled: new Map(),
   },
   sweepTimerId: null,
   versionCheckTimerId: null,

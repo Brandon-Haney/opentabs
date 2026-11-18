@@ -35,20 +35,27 @@ interface SessionReport {
   note?: string;
 }
 
+const reloadLoopNote = (plugin: RegisteredPlugin, outcome: { url: string; navigations: number }): string =>
+  `${outcome.url} kept reloading (${outcome.navigations} navigations without settling), so recovery closed the tab ` +
+  `it opened. Sign in to ${plugin.displayName} in the browser once.`;
+
 const currentStatus = (state: ServerState, plugin: RegisteredPlugin): SessionReport => {
   const mapping = getMergedTabMapping(state).get(plugin.name);
   const tabs = mapping?.tabs ?? [];
   const base = { plugin: plugin.name, site: plugin.displayName, tabs: tabs.length };
 
-  const signInWait = state.sessionRecovery.needsLogin.get(plugin.name)?.outcome;
-  if (signInWait) {
+  const stalled = state.sessionRecovery.stalled.get(plugin.name)?.outcome;
+  if (stalled?.kind === 'needs_login') {
     return {
       ...base,
       status: 'needs_login',
-      url: signInWait.url,
-      ...(signInWait.tabId !== undefined && { tabId: signInWait.tabId, openedTabId: signInWait.tabId }),
-      note: `A recent call found ${plugin.displayName} signed out: ${signInWait.reason}.`,
+      url: stalled.url,
+      ...(stalled.tabId !== undefined && { tabId: stalled.tabId, openedTabId: stalled.tabId }),
+      note: `A recent call found ${plugin.displayName} signed out: ${stalled.reason}.`,
     };
+  }
+  if (stalled?.kind === 'reload_loop') {
+    return { ...base, status: 'site_error', url: stalled.url, note: reloadLoopNote(plugin, stalled) };
   }
 
   const readyTab = tabs.find(tab => tab.ready);
@@ -87,6 +94,8 @@ const recover = async (state: ServerState, plugin: RegisteredPlugin): Promise<Se
         url: outcome.url,
         note: `${outcome.url} answered HTTP ${outcome.status}, so recovery closed the tab it opened. Open ${plugin.displayName} in the browser once.`,
       };
+    case 'reload_loop':
+      return { ...base, status: 'site_error', url: outcome.url, note: reloadLoopNote(plugin, outcome) };
     case 'no_url':
       return {
         ...base,
@@ -102,12 +111,12 @@ const pluginCheckSessions = defineBrowserTool({
     'Check which plugins have a signed-in browser tab. Each plugin reports a status: ready (a tab with a ready ' +
     'adapter), not_ready (tabs open but none ready, often a sign-in page), no_tab, needs_login (a recent call found ' +
     'the site signed out and an interactive sign-in is needed; includes the url), site_error (the page recovery ' +
-    'opened answered with an HTTP error; includes the url), or recovered. "ready" reflects the ' +
+    'opened answered with an HTTP error or kept reloading; includes the url), or recovered. "ready" reflects the ' +
     "adapter's own check and does not prove the server session is still valid; with the sessionRecovery setting on, " +
     'a plugin tool call that meets an expired session opens the site and retries once. With recover: true, each plugin named in plugins ' +
     'that is not ready is opened in a background tab at its homepage (or the host it was last signed in on, when that ' +
-    'is a different host) and given up to 60 seconds to load without an HTTP error and sign in through single ' +
-    'sign-on. openedTabId appears only on tabs session recovery opened; close those (never a ' +
+    'is a different host) and given up to 60 seconds to load without an HTTP error, settle on one page and sign in ' +
+    'through single sign-on. openedTabId appears only on tabs session recovery opened; close those (never a ' +
     "plain tabId, which may be the user's own tab) to clean up. Use it at the start of an unattended run to learn " +
     'which plugins are usable.',
   summary: 'Check which plugins are signed in',

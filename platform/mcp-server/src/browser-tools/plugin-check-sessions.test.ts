@@ -104,7 +104,7 @@ describe('plugin_check_sessions', () => {
 
   test('marks the tab a recent failed recovery left open', async () => {
     const state = stateWith([FUSION], {});
-    state.sessionRecovery.needsLogin.set('oracle-fusion', {
+    state.sessionRecovery.stalled.set('oracle-fusion', {
       at: Date.now(),
       outcome: { kind: 'needs_login', tabId: 31, url: 'https://x.oraclecloud.com/fscmUI/', reason: 'it timed out' },
     });
@@ -112,6 +112,37 @@ describe('plugin_check_sessions', () => {
     const [report] = (await pluginCheckSessions.handler({ plugins: ['oracle-fusion'] }, state)) as unknown[];
 
     expect(report).toMatchObject({ status: 'needs_login', tabId: 31, openedTabId: 31 });
+  });
+
+  test('reports a page that kept reloading as a site error, now and after a recent recovery', async () => {
+    const state = stateWith([FUSION], {});
+    const loop = {
+      kind: 'reload_loop' as const,
+      url: 'https://x.oraclecloud.com/fscmUI/faces/FuseWelcome',
+      navigations: 21,
+    };
+    const note =
+      'https://x.oraclecloud.com/fscmUI/faces/FuseWelcome kept reloading (21 navigations without settling), so ' +
+      'recovery closed the tab it opened. Sign in to Oracle Fusion in the browser once.';
+    vi.mocked(recoverSession).mockResolvedValue(loop);
+
+    const [recovered] = (await pluginCheckSessions.handler(
+      { plugins: ['oracle-fusion'], recover: true },
+      state,
+    )) as unknown[];
+    state.sessionRecovery.stalled.set('oracle-fusion', { at: Date.now(), outcome: loop });
+    const [later] = (await pluginCheckSessions.handler({ plugins: ['oracle-fusion'] }, state)) as unknown[];
+
+    for (const report of [recovered, later]) {
+      expect(report).toEqual({
+        plugin: 'oracle-fusion',
+        site: 'Oracle Fusion',
+        tabs: 0,
+        status: 'site_error',
+        url: loop.url,
+        note,
+      });
+    }
   });
 
   test('requires the plugins to recover, and rejects unknown names', async () => {

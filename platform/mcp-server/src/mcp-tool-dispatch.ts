@@ -33,7 +33,7 @@ import {
   classifySessionFailure,
   describeRecoveryFailure,
   markSessionWorking,
-  recordNeedsLogin,
+  recordStalledRecovery,
   recoverSession,
 } from './session-recovery.js';
 import type { CachedBrowserTool, ServerState, ToolLookupEntry } from './state.js';
@@ -765,7 +765,7 @@ const handlePluginToolCall = async (
           tabId: outcome.tabId,
           reason: 'the site still rejected the session after the page reopened',
         };
-        recordNeedsLogin(state, pluginName, stillSignedOut);
+        recordStalledRecovery(state, pluginName, stillSignedOut);
         const failed = describeRecoveryFailure(plugin, stillSignedOut, retryErr.message);
         success = false;
         errorInfo = { code: failed.code, message: retryErr.message, category: failed.category };

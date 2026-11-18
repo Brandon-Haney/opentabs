@@ -385,6 +385,33 @@ describe('parsePluginPackageJson', () => {
     });
   });
 
+  describe('opentabs.entryPath validation', () => {
+    const withEntryPath = (entryPath: unknown) => ({
+      ...validPackageJson,
+      opentabs: { ...validPackageJson.opentabs, entryPath },
+    });
+
+    test('parses a path, query included', () => {
+      const result = parsePluginPackageJson(withEntryPath('/fscmUI/faces/FuseWelcome?x=1'), sourcePath);
+      expect(unwrap(result).opentabs.entryPath).toBe('/fscmUI/faces/FuseWelcome?x=1');
+    });
+
+    test('absent entryPath still parses successfully', () => {
+      expect(unwrap(parsePluginPackageJson(validPackageJson, sourcePath)).opentabs.entryPath).toBeUndefined();
+    });
+
+    test.each([
+      ['a URL', 'https://example.com/home'],
+      ['a relative path', 'home'],
+      ['a protocol-relative address', '//example.com/home'],
+      ['an empty string', ''],
+      ['a non-string', 42],
+    ])('rejects %s', (_label, entryPath) => {
+      const error = expectErr(parsePluginPackageJson(withEntryPath(entryPath), sourcePath));
+      expect(error).toContain('"opentabs.entryPath" must be a path starting with a single "/"');
+    });
+  });
+
   describe('opentabs.configSchema validation', () => {
     test('parses valid configSchema with all field types', () => {
       const json = {

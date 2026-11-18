@@ -45,6 +45,8 @@ interface LoadedPlugin {
   readonly urlPatterns: string[];
   readonly excludePatterns: string[];
   readonly homepage: string | undefined;
+  /** Path of the page that opens the site on the user's own host (from package.json) */
+  readonly entryPath: string | undefined;
   readonly iife: string;
   readonly tools: ManifestTool[];
   readonly source: PluginSource;
@@ -438,6 +440,7 @@ const loadPlugin = async (dir: string, source: PluginSource): Promise<Result<Loa
     urlPatterns: pkg.opentabs.urlPatterns,
     excludePatterns: pkg.opentabs.excludePatterns ?? [],
     homepage: pkg.opentabs.homepage,
+    entryPath: pkg.opentabs.entryPath,
     iife,
     tools,
     source,

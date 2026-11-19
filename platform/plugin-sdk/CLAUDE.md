@@ -32,6 +32,8 @@ Plugins can optionally implement lifecycle hooks on the `OpenTabsPlugin` base cl
 
 All hooks run in the page context. Errors in hooks are caught and logged — they do not affect adapter registration or tool execution.
 
+The build freezes the plugin object once the adapter IIFE has run, so only `onActivate()` (which runs inside the IIFE) can assign ordinary fields. Later hooks and `isReady()` throw on such writes; state they change belongs in ES `#private` fields, which `Object.freeze` leaves writable, or in module scope.
+
 ## SDK Utilities
 
 The plugin SDK provides utility functions that run in the page context, reducing boilerplate for common plugin operations. All utilities are exported from the SDK's public API.

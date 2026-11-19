@@ -1,7 +1,7 @@
 ---
 title: Lifecycle Hooks
 description: API reference for plugin lifecycle hooks — onActivate, onDeactivate, teardown, onNavigate, onToolInvocationStart, onToolInvocationEnd.
-lastUpdated: 2026-03-10
+lastUpdated: 2026-11-18
 ---
 
 Lifecycle hooks let your plugin react to what's happening in the page — when the adapter activates, when the user navigates, when a tool starts or finishes. They're practical, not abstract: most plugins only need `onActivate` and `onDeactivate` to manage event listeners. The rest are there when you need them. All hooks are optional methods on the `OpenTabsPlugin` base class — implement only the ones you need. Because the scaffolded `tsconfig.json` enables `noImplicitOverride`, implementations must use the `override` keyword — omitting it causes a TS4114 type error at build time.
@@ -61,6 +61,24 @@ Hooks fire at specific points in the adapter's lifetime. Here's the order:
 </Table>
 
 All hooks run in the page context. Errors in hooks are caught and logged — they never prevent adapter registration or tool execution.
+
+## Keeping state between hooks
+
+Store any value a hook changes in a private field written with `#`:
+
+```typescript
+class MyPlugin extends OpenTabsPlugin {
+  #lastUrl: string | null = null;
+
+  override onNavigate(url: string) {
+    this.#lastUrl = url;
+  }
+
+  // ... abstract properties and methods
+}
+```
+
+Once the adapter has loaded, the platform freezes your plugin object so other scripts on the page cannot change it. `onActivate()` runs before the freeze, so it can set any field. Everything that runs later — `onNavigate`, `onToolInvocationStart`, `onToolInvocationEnd`, `onDeactivate`, `teardown` and `isReady` — cannot assign a regular field, even one marked TypeScript `private`: the assignment throws `TypeError: Cannot assign to read only property`, and the rest of the method does not run. A frozen object still accepts writes to its `#` private fields, as it does to variables declared at the top of your module.
 
 ---
 
@@ -164,12 +182,12 @@ onNavigate?(url: string): void;
 
 ```typescript
 class MyPlugin extends OpenTabsPlugin {
-  private currentProjectId: string | null = null;
+  #currentProjectId: string | null = null;
 
   override onNavigate(url: string) {
     // Track which project the user is viewing
     const match = url.match(/\/projects\/(\w+)/);
-    this.currentProjectId = match?.[1] ?? null;
+    this.#currentProjectId = match?.[1] ?? null;
   }
 
   // ... abstract properties and methods
@@ -275,8 +293,8 @@ class AnalyticsPlugin extends OpenTabsPlugin {
   readonly urlPatterns = ['*://analytics.example.com/*'];
   readonly tools: ToolDefinition[] = [/* ... */];
 
-  private currentPage: string | null = null;
-  private toolCount = 0;
+  #currentPage: string | null = null;
+  #toolCount = 0;
 
   async isReady() {
     return document.querySelector('.app-loaded') !== null;
@@ -284,13 +302,13 @@ class AnalyticsPlugin extends OpenTabsPlugin {
 
   override onActivate() {
     log.info('Analytics adapter activated');
-    this.currentPage = window.location.pathname;
+    this.#currentPage = window.location.pathname;
     (window as Record<string, unknown>).__analyticsAdapter = { name: this.name };
   }
 
   override onDeactivate() {
     log.info('Analytics adapter deactivated', {
-      totalToolCalls: this.toolCount,
+      totalToolCalls: this.#toolCount,
     });
   }
 
@@ -301,16 +319,16 @@ class AnalyticsPlugin extends OpenTabsPlugin {
 
   override onNavigate(url: string) {
     const path = new URL(url).pathname;
-    log.debug('Navigated', { from: this.currentPage, to: path });
-    this.currentPage = path;
+    log.debug('Navigated', { from: this.#currentPage, to: path });
+    this.#currentPage = path;
   }
 
   override onToolInvocationStart(toolName: string) {
-    log.debug(`Tool starting: ${toolName}`, { page: this.currentPage });
+    log.debug(`Tool starting: ${toolName}`, { page: this.#currentPage });
   }
 
   override onToolInvocationEnd(toolName: string, success: boolean, durationMs: number) {
-    this.toolCount++;
+    this.#toolCount++;
     log.info(`Tool completed: ${toolName}`, { success, durationMs });
   }
 }

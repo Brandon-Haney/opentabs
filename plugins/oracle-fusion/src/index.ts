@@ -99,15 +99,20 @@ class OracleFusionPlugin extends OpenTabsPlugin {
     searchUnidentifiedCredits,
   ];
 
-  private stopSessionKeepAlive: (() => void) | undefined;
+  /**
+   * Stops the keep-alive started in onActivate. An ES private field, because the
+   * platform freezes the plugin object once the adapter has loaded: a frozen
+   * object rejects writes to its properties, but not to its private fields.
+   */
+  #stopSessionKeepAlive: (() => void) | undefined;
 
   override onActivate(): void {
-    this.stopSessionKeepAlive = startSessionKeepAlive();
+    this.#stopSessionKeepAlive = startSessionKeepAlive();
   }
 
   override onDeactivate(): void {
-    this.stopSessionKeepAlive?.();
-    this.stopSessionKeepAlive = undefined;
+    this.#stopSessionKeepAlive?.();
+    this.#stopSessionKeepAlive = undefined;
   }
 
   async isReady(): Promise<boolean> {

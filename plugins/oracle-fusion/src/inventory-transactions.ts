@@ -50,12 +50,14 @@ export interface CompletedTransactionSearch {
 /**
  * Criteria of one search. Every field is sent, so a value left over from an earlier search in
  * the same window is cleared. Organization and the description operator are committed first.
+ * The page fills Item Description in with the description of the item searched, so with an
+ * item what the panel shows there afterwards says nothing about the value sent.
  */
 export const completedTransactionCriteria = (search: CompletedTransactionSearch): Criterion[] => [
   { label: 'Organization', text: search.organization, leading: true },
   { label: 'Item', text: search.item ?? '' },
   { label: 'Item Description Operator', text: search.itemDescriptionOperator, leading: true },
-  { label: 'Item Description', text: search.itemDescription ?? '' },
+  { label: 'Item Description', text: search.itemDescription ?? '', filledByPage: Boolean(search.item) },
   { label: 'From Transaction Date', date: search.dateFrom ?? null },
   { label: 'To Transaction Date', date: search.dateTo ?? null },
   { label: 'Subinventory', text: search.subinventory ?? '' },

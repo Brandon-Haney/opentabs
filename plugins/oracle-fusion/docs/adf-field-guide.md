@@ -272,7 +272,7 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
   and opens the item search; an unknown locator keeps the previous locator and binds the
   locator flexfield's search popup (`kf1SPOP`). Only an unknown subinventory answers
   "Invalid value". Check that the next field opened and that no search was bound.
-  (`isDisabled`, `opensLocatorSearch`)
+  (`isDisabled`, `opensFlexfieldSearch`)
 - **Quantity is not checked on entry.** 1 is accepted against 0 available. The page's
   "Line N: Availability" panel shows available and on-hand at the most specific level entered
   so far, so read it after the source locator. (`readAvailability`)
@@ -286,11 +286,45 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
   fresh form: leave with Cancel, confirm the close-tab warning, and click the task link again
   in the same window. (`openTaskLink`, `leaveTab`)
 
+### An adjustment form fills in what it takes out (Inventory Adjustment)
+
+Inventory Adjustment is Oracle's miscellaneous transaction, on the same form pattern as the
+transfer (`inventory-form.ts` holds what they share). What differs:
+
+- **The type decides the header.** Type (`miscTransactionTypeIdId`) is a combobox that
+  matches names without regard to case and takes the first match, so of two types differing
+  only in case, one cannot be chosen by name. A type whose source is an account alias shows the
+  alias flexfield (`kf4CS`, one segment) and keeps Account (`kf3CS`) locked, because the alias
+  decides it; a miscellaneous issue or receipt shows a free-text Source (`miscTxnSource`, 80
+  characters, otherwise in a hidden row) and opens Account, a general ledger combination of
+  every segment. Read what a type takes from the header the answer re-renders: set up enabled
+  and not inside a `display:none` element. (`readTypeFields`)
+- **Unknown header values.** An unknown alias answers "The combination is not valid." and Add
+  stays disabled; an unknown account binds the account flexfield's search (`kf3SPOP`), with no
+  message.
+- **Listing values.** The Type lookup asks for at least one criterion, so search it with `%`
+  after switching it to advanced mode (`listLookupValues`). The alias flexfield's search lists
+  every alias with its segment left blank, but only when the search is processed under the
+  popup; processed under its button alone it reruns the previous search. (`listFlexfieldValues`)
+- **A type that takes stock out fills in the location.** Entering the item fills in its
+  subinventory and locator; a type that puts stock in leaves them blank. Entering the value a
+  field already holds is answered with nothing re-rendered, so enter only what differs, and
+  read whether a field is open from the newest answer that set it up.
+- **Taking out more than is available opens a question, not an error**: popup `AT1:QtyWarning`
+  (INV-2415144, "Do you want to continue? Yes/No") is bound with no message. Refuse the line;
+  never answer Yes. A quantity is always positive (−1 is "not valid"); the type gives the
+  direction.
+- **Line ids differ from the transfer's**: locator `locatoridCS`, quantity `txnQtyid`, and Use
+  Current Item Cost `useItmCstId`, which stays Yes like the header's `soc1`.
+- **Read back** from Review Completed Transactions by type: an alias adjustment carries source
+  type Account Alias with the alias as Source Reference, and one transaction per line, positive
+  in, negative out.
+
 ## Module map
 
 | Module | Responsibility |
 | --- | --- |
-| `adf-protocol.ts` | Event encoding, response parsing, messages, `elementText` |
+| `adf-protocol.ts` | Event encoding, response parsing, messages, `elementText`, `isDisabled`, `opensPopup` |
 | `adf-window.ts` | Background window: `submit`, `submitPage` (whole-page posts), `download`, `WindowClosedError` |
 | `work-area.ts` | Home tiles, Tasks panel, task category, finding and opening a task's link |
 | `search-page.ts` | Query panel parsing, criteria (`Criterion`), search/export events, `parseExport` |
@@ -301,7 +335,7 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
 | `tree-table.ts` | Tree tables: rows, expansion events |
 | `detail-page.ts` | Row links, label/value fields, sections, Done, leaving a tab through its close-tab warning |
 | `row-actions.ts` | Row selection, menu commands, dialogs (About This Record, availability, picks) |
-| `lookup.ts` | A field's "Search and Select" dialog, for partial-number matches |
+| `lookup.ts` | A field's "Search and Select" dialog: partial-number matches, or every value it lists |
 | `attribute-fields.ts` | The Add Fields dialog of attributes: tree walk, Move, OK |
 | `item-page.ts` | The Manage Items item page: open from a row, Relationships sub-tabs, Cancel |
 | `product-information.ts` | Product Information Management tile setting, Manage Items screen, criteria and reader |
@@ -309,12 +343,16 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
 | `purchase-order-lines.ts` | An order's lines table (paging to a line, a checked selection) and the Close Line dialog |
 | `receiving.ts` | The Receive Expected Shipments screen and its document criteria |
 | `inventory-transactions.ts` | The Review Completed Transactions screen and its criteria |
-| `subinventory-transfer.ts` | Create Subinventory Transfer: the form, entering and checking lines, Submit, matching the posted pairs |
+| `inventory-form.ts` | The Inventory tasks' transaction forms: reading a form, entering fields, lines and availability, Submit and its answer, one kept window per task |
+| `flexfield.ts` | Key flexfields (locators, account aliases, accounts): their search, listing combinations, segment labels |
+| `subinventory-transfer.ts` | Create Subinventory Transfer: the type, entering and checking lines, matching the posted pairs |
+| `inventory-adjustment.ts` | Inventory Adjustment: what each type takes, the header, lines, the options, matching what each line posted |
 | `bi-publisher.ts` | BI Publisher reports: run with parameters, poll, parse HTML output |
 | `session-keep-alive.ts` | Extending the page's ADF session before it expires, when `keepSessionAlive` is on |
 | `rgn.ts` | The RGN reports (R-077 stages, return bank, unmatched credits, dashboard; R-442 print) |
 | `inventory.ts`, `procurement.ts` | Work-area tile settings, task categories and Manage Orders criteria |
 | `tools/schemas.ts` | Output schemas and row mappers for every tool |
+| `tools/posted-transactions.ts` | Reading a submitted form's transactions back from Review Completed Transactions |
 
 ## Output conventions
 

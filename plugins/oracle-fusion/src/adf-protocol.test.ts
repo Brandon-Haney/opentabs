@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import {
+  escapeRegExp,
   findRegionAround,
+  isDisabled,
+  opensPopup,
   parseLoopback,
   parsePageResponse,
   parsePageState,
@@ -191,5 +194,37 @@ describe('findRegionAround', () => {
   test('returns null when no region holds the component', () => {
     if (!regions) throw new Error('fixture is not a rich response');
     expect(findRegionAround(regions, 'r:MAt3:0:pt1:ap1:srel')).toBeNull();
+  });
+});
+
+describe('reading component setups', () => {
+  const scripted = (script: string) => {
+    const response = parseRichResponse(envelope(`<script><![CDATA[${script}]]></script>`));
+    if (!response) throw new Error('fixture is not a rich response');
+    return response;
+  };
+
+  test('tells an enabled component from a disabled one and from one not set up', () => {
+    const answer = scripted(
+      "new AdfRichInputText('r:0:kf1CS',{'simple':true,'disabled':true,'autoSubmit':true})," +
+        "new AdfRichCommandButton('r:cb1'),new AdfRichInputText('r:0:txnQty',{'autoSubmit':true})",
+    );
+    expect(isDisabled(answer, 'r:0:kf1CS')).toBe(true);
+    expect(isDisabled(answer, 'r:cb1')).toBe(false);
+    expect(isDisabled(answer, 'r:0:txnQty')).toBe(false);
+    expect(isDisabled(answer, 'r:0:kf2CS')).toBeNull();
+  });
+
+  test('recognises a popup the answer binds, which shows it, and not one it only sets up', () => {
+    const bound = scripted(
+      "var popup = AdfPage.PAGE.findComponent('r:AT1:QtyWarning');if (popup) { var peer = popup.getPeer();peer.bind(popup)}",
+    );
+    expect(opensPopup(bound, 'r:AT1:QtyWarning')).toBe(true);
+    expect(opensPopup(bound, 'r:AT1:p1')).toBe(false);
+    expect(opensPopup(scripted("new AdfRichPopup('r:AT1:QtyWarning',{})"), 'r:AT1:QtyWarning')).toBe(false);
+  });
+
+  test('escapes the characters a regular expression treats specially', () => {
+    expect(new RegExp(`^${escapeRegExp('a.b$c[0]')}$`).test('a.b$c[0]')).toBe(true);
   });
 });

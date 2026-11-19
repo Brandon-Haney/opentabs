@@ -1,5 +1,9 @@
-import { richEvent, VIEWPORT_ROWS } from './adf-protocol.js';
-import type { RichEvent } from './adf-window.js';
+import { ToolError } from '@opentabs-dev/plugin-sdk';
+import { type RichResponse, richEvent, VIEWPORT_ROWS } from './adf-protocol.js';
+import type { AdfWindow, RichEvent } from './adf-window.js';
+import { type FlatTable, parseFlatTable } from './flat-table.js';
+import { findDialog } from './row-actions.js';
+import { parseQueryPanel, searchEvent } from './search-page.js';
 
 /**
  * The lookup dialog of a search field ("Search and Select"): a query panel of its own
@@ -54,3 +58,50 @@ export const closeLookupEvent = (field: string, fields: Record<string, string>):
   fields,
   deltas: `{${field}={_shown=},${field}lovPopupId={_shown=}}`,
 });
+
+/** Fusion's wildcard: a lookup criterion holding it matches every value. */
+const EVERY_VALUE = '%';
+
+/**
+ * Lists every value a field's lookup dialog finds, with the columns it shows beside each.
+ * The dialog asks for at least one criterion, so the one labelled `valueLabel`, which holds
+ * the field's own value, is searched with Fusion's wildcard. The dialog is closed without
+ * choosing a value, so the field keeps its own.
+ */
+export const listLookupValues = async (
+  adfWindow: AdfWindow,
+  field: string,
+  fields: Record<string, string>,
+  valueLabel: string,
+): Promise<Pick<FlatTable, 'headings' | 'rows'>> => {
+  let opened: RichResponse | null = null;
+  for (const event of openLookupEvents(field, fields)) opened = await adfWindow.submit(event);
+  if (!opened || !findDialog(opened)) {
+    throw ToolError.internal(`The Oracle Fusion field ${field} did not open a lookup dialog.`);
+  }
+  const advanced = await adfWindow.submit(advancedLookupEvent(field, fields));
+  const panel = parseQueryPanel(advanced, lookupPanelId(field));
+  if (!panel) throw ToolError.internal(`The Oracle Fusion lookup of ${field} has no search panel.`);
+
+  const query = searchEvent(panel, [{ label: valueLabel, text: EVERY_VALUE }]);
+  const answer = await adfWindow.submit({
+    ...query,
+    fields: { ...fields, ...query.fields },
+    deltas: lookupViewportDeltas(field),
+  });
+  await adfWindow.submit(closeLookupEvent(field, { ...fields, ...panel.values }));
+
+  const refused = answer.messages.filter(message => message.severity !== 'info' && message.severity !== 'confirmation');
+  if (refused.length > 0) {
+    throw ToolError.internal(
+      `Oracle Fusion refused the lookup of ${valueLabel}: ${refused.map(message => message.text).join(' ')}`,
+    );
+  }
+  const table = parseFlatTable(answer, lookupTableId(field));
+  if (table.rowCount !== null && table.rows.length !== table.rowCount) {
+    throw ToolError.internal(
+      `The Oracle Fusion lookup of ${valueLabel} holds ${table.rowCount} values but returned ${table.rows.length}.`,
+    );
+  }
+  return { headings: table.headings, rows: table.rows };
+};

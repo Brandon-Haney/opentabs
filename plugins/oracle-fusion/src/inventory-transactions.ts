@@ -16,6 +16,20 @@ export const completedTransactionsScreen = createSearchScreen({
   results: exportedRowsWithDetails,
 });
 
+/** A completed transaction, as matching a transaction a tool entered to what it posted needs it. */
+export interface PostedTransaction {
+  id: string;
+  /** `YYYY-MM-DD HH:mm:ss`. */
+  date: string;
+  item: string;
+  subinventory: string;
+  locator: string;
+  /** In the transaction's unit of measure; negative where stock left. */
+  quantity: number;
+  /** The transaction's source as its source type names it, such as an account alias. */
+  sourceReference: string;
+}
+
 /** What a Review Completed Transactions search asks for; each criterion left out matches anything. */
 export interface CompletedTransactionSearch {
   organization: string;

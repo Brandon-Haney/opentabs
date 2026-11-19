@@ -5,9 +5,11 @@ import { PURCHASE_ORDERS_WORK_AREA_SETTING, PURCHASE_ORDERS_WORK_AREA_SETTING_LA
 import { PRODUCT_WORK_AREA_SETTING, PRODUCT_WORK_AREA_SETTING_LABEL } from './product-information.js';
 import { KEEP_SESSION_ALIVE_SETTING, startSessionKeepAlive } from './session-keep-alive.js';
 import { closePoLines } from './tools/close-po-lines.js';
+import { createInventoryAdjustment } from './tools/create-inventory-adjustment.js';
 import { createSubinventoryTransfer } from './tools/create-subinventory-transfer.js';
 import { findItemsByGtin } from './tools/find-items-by-gtin.js';
 import { findRgnsForReturn } from './tools/find-rgns-for-return.js';
+import { getInventoryAdjustmentOptions } from './tools/get-inventory-adjustment-options.js';
 import { getItemGtins } from './tools/get-item-gtins.js';
 import { getItemQuantities } from './tools/get-item-quantities.js';
 import { getRgn } from './tools/get-rgn.js';
@@ -82,9 +84,11 @@ class OracleFusionPlugin extends OpenTabsPlugin {
   };
   readonly tools: ToolDefinition[] = [
     closePoLines,
+    createInventoryAdjustment,
     createSubinventoryTransfer,
     findItemsByGtin,
     findRgnsForReturn,
+    getInventoryAdjustmentOptions,
     getItemGtins,
     getItemQuantities,
     getRgn,

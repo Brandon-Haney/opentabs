@@ -1,94 +1,15 @@
 import { defineTool, ToolError } from '@opentabs-dev/plugin-sdk';
 import { z } from 'zod';
-import { completedTransactionCriteria, completedTransactionsScreen } from '../inventory-transactions.js';
 import type { StatusReporter } from '../operation-queue.js';
-import {
-  type LineEntry,
-  matchPostedPairs,
-  type PostedPair,
-  type PostedTransaction,
-  type TransferAttempt,
-  type TransferLine,
-  transferStock,
-} from '../subinventory-transfer.js';
-import { DESCRIPTION_OPERATORS, mapCompletedTransaction } from './schemas.js';
+import { matchPostedPairs, type PostedPair, type TransferLine, transferStock } from '../subinventory-transfer.js';
+import { readBackPostings } from './posted-transactions.js';
+import { unsubmittedLine } from './schemas.js';
 
 /** Lines one call may transfer; each takes about eight round trips before Submit. */
 const MAX_LINES = 10;
 
 /** Transaction type the transfer's transactions are filed under in Review Completed Transactions. */
 const SUBINVENTORY_TRANSFER = 'Subinventory Transfer';
-
-/**
- * Searches of Review Completed Transactions made while waiting for the transfer's
- * transactions. Fusion posts them some seconds after it answers Submit.
- */
-const READ_BACK_ATTEMPTS = 3;
-const READ_BACK_PAUSE_MS = 5_000;
-
-const pause = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-/** The transfer's transactions found in Review Completed Transactions, or why they could not be looked for. */
-interface ReadBack {
-  pairs: (PostedPair | null)[];
-  problem: string | null;
-}
-
-/**
- * Looks for the transactions each line posted, among the subinventory transfers of the day
- * the transfer is dated, searching again while any line's pair is still missing.
- */
-const readBack = async (attempt: TransferAttempt, lines: TransferLine[], report: StatusReporter): Promise<ReadBack> => {
-  if (attempt.dateTime === null) {
-    return {
-      pairs: lines.map(() => null),
-      problem: `the transfer's date (${attempt.date}) is in a format this plugin cannot read`,
-    };
-  }
-  const day = attempt.dateTime.slice(0, 'YYYY-MM-DD'.length);
-  const criteria = completedTransactionCriteria({
-    organization: attempt.organization,
-    itemDescriptionOperator: DESCRIPTION_OPERATORS.starts_with,
-    dateFrom: day,
-    dateTo: day,
-    transactionType: SUBINVENTORY_TRANSFER,
-  });
-
-  let pairs: (PostedPair | null)[] = lines.map(() => null);
-  for (let attemptNumber = 1; attemptNumber <= READ_BACK_ATTEMPTS; attemptNumber++) {
-    if (attemptNumber > 1) await pause(READ_BACK_PAUSE_MS);
-    report(`Reading the transfer back (${attemptNumber} of ${READ_BACK_ATTEMPTS})`);
-    try {
-      const found = await completedTransactionsScreen.search(criteria, report, {});
-      const posted = found.rows.map(mapCompletedTransaction).map(
-        (transaction): PostedTransaction => ({
-          id: transaction.transaction_id,
-          date: transaction.transaction_date,
-          item: transaction.item,
-          subinventory: transaction.subinventory,
-          locator: transaction.locator,
-          quantity: transaction.transaction_quantity,
-        }),
-      );
-      pairs = matchPostedPairs(lines, posted, attempt.dateTime);
-    } catch (error) {
-      return { pairs, problem: `Review Completed Transactions could not be searched: ${messageOf(error)}` };
-    }
-    if (pairs.every(pair => pair !== null)) return { pairs, problem: null };
-  }
-  return { pairs, problem: null };
-};
-
-/** What one line's result says before Submit: why it was refused, or that it was not submitted. */
-const unsubmitted = (entry: LineEntry, refusedLine: number | null) =>
-  entry.status === 'refused'
-    ? { outcome: 'refused' as const, detail: entry.reason }
-    : {
-        outcome: 'not_submitted' as const,
-        detail: `Not submitted: line ${refusedLine ?? '?'} was refused, so nothing was submitted.`,
-      };
 
 export const createSubinventoryTransfer = defineTool({
   name: 'create_subinventory_transfer',
@@ -191,15 +112,21 @@ export const createSubinventoryTransfer = defineTool({
 
     const attempt = await transferStock(params.organization.trim(), lines, report);
     const refusedLine = attempt.lines.findIndex(entry => entry.status === 'refused');
-    const { pairs, problem } = attempt.answer
-      ? await readBack(attempt, lines, report)
-      : { pairs: lines.map(() => null), problem: null };
+    const { matches: pairs, problem } = attempt.answer
+      ? await readBackPostings<PostedPair>(
+          attempt,
+          SUBINVENTORY_TRANSFER,
+          lines.length,
+          (posted, since) => matchPostedPairs(lines, posted, since),
+          report,
+        )
+      : { matches: lines.map(() => null), problem: null };
 
     const results = lines.map((line, index) => {
       const entry = attempt.lines[index] ?? { status: 'not_entered' as const };
       const pair = pairs[index] ?? null;
       const outcome = (() => {
-        if (!attempt.answer) return unsubmitted(entry, refusedLine >= 0 ? refusedLine + 1 : null);
+        if (!attempt.answer) return unsubmittedLine(entry, refusedLine >= 0 ? refusedLine + 1 : null);
         if (pair) return { outcome: 'transferred' as const, detail: '' };
         if (!attempt.answer.accepted) return { outcome: 'failed' as const, detail: attempt.answer.text };
         return {
@@ -218,8 +145,8 @@ export const createSubinventoryTransfer = defineTool({
         to_locator: line.toLocator,
         quantity: line.quantity,
         uom: entry.status === 'entered' ? entry.uom : null,
-        available_before: entry.status === 'entered' ? entry.availability.available : null,
-        on_hand_before: entry.status === 'entered' ? entry.availability.onHand : null,
+        available_before: entry.status === 'entered' ? (entry.availability?.available ?? null) : null,
+        on_hand_before: entry.status === 'entered' ? (entry.availability?.onHand ?? null) : null,
         ...outcome,
         from_transaction: pair?.from.id ?? null,
         to_transaction: pair?.to.id ?? null,

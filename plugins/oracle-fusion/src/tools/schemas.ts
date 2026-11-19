@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { LineEntry } from '../inventory-form.js';
 
 // ---------------------------------------------------------------------------
 // Pagination
@@ -189,6 +190,22 @@ export const mapCompletedTransaction = (row: ExportedRow) => {
     ),
   };
 };
+
+// ---------------------------------------------------------------------------
+// Inventory transaction forms
+// ---------------------------------------------------------------------------
+
+/**
+ * What a line's result says when its form was not submitted: why the line was refused, or
+ * that another line was, `refusedLine` being that line's number.
+ */
+export const unsubmittedLine = (entry: LineEntry, refusedLine: number | null) =>
+  entry.status === 'refused'
+    ? { outcome: 'refused' as const, detail: entry.reason }
+    : {
+        outcome: 'not_submitted' as const,
+        detail: `Not submitted: line ${refusedLine ?? '?'} was refused, so nothing was submitted.`,
+      };
 
 // ---------------------------------------------------------------------------
 // Pending inventory transactions

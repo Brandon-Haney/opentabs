@@ -233,3 +233,25 @@ export const findRegionAround = (response: RichResponse, componentId: string): s
 
 /** Text of a rendered element with runs of whitespace, including non-breaking spaces, collapsed. */
 export const elementText = (element: Element): string => (element.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+/** Text with every character a regular expression treats specially escaped, to match it literally. */
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Whether a response opens a popup by binding it. ADF answers that way when it wants a popup
+ * shown that it sent the content of, such as a flexfield's search or a quantity warning:
+ * `var popup = AdfPage.PAGE.findComponent('<id>');if (popup) { … peer.bind(popup)}`.
+ */
+export const opensPopup = (response: RichResponse, popupId: string): boolean =>
+  new RegExp(`findComponent\\('${escapeRegExp(popupId)}'\\)[\\s\\S]{0,120}?\\.bind\\(`).test(response.scripts);
+
+/**
+ * Whether a response sets a component up disabled; null when it did not set the component up,
+ * which leaves the component as an earlier response did.
+ */
+export const isDisabled = (response: RichResponse, componentId: string): boolean | null => {
+  const match = response.scripts.match(
+    new RegExp(`new AdfRich\\w+\\('${escapeRegExp(componentId)}'(?:,\\{([^}]*)\\})?`),
+  );
+  return match ? /'disabled':true/.test(match[1] ?? '') : null;
+};

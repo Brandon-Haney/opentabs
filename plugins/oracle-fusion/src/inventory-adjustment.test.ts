@@ -9,7 +9,6 @@ import {
   enterHeader,
   headerFieldId,
   matchPostedAdjustments,
-  quantityWarningId,
   readOptionsOnForm,
   readTypeFields,
 } from './inventory-adjustment.js';
@@ -288,9 +287,8 @@ describe('enterAdjustmentLine', () => {
   });
 
   test('refuses a quantity Fusion warns is more than is available, rather than confirming it', async () => {
-    const warned = respond('', popupBinding(quantityWarningId(form)));
+    const warned = respond('', popupBinding(`${AP}:AT1:QtyWarning`));
     const { formSession } = session([filledItem('SALESFLOOR', 'P03.02'), warned]);
-    expect(quantityWarningId(form)).toBe(`${AP}:AT1:QtyWarning`);
     expect(await enterAdjustmentLine(formSession, '0', { ...line, quantity: 10 })).toEqual({
       status: 'refused',
       reason: '4 EACH of 1515-FIL is available at SALESFLOOR P03.02 (4 on hand); this line takes 10.',

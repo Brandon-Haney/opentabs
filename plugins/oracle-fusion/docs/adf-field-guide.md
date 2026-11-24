@@ -265,6 +265,11 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
   before it is accepted: item, source subinventory, source locator (`kf1CS`), destination
   subinventory, destination locator (`kf2CS`), quantity. Add creates no line while the last
   one is incomplete; the line it creates gets a new row key, shows first and is selected.
+- **A subinventory without locators skips its locator.** Its locator field stays locked and
+  the field after it opens (the destination subinventory, or the quantity), with no message;
+  Review Completed Transactions shows its transactions with a blank locator. An answer
+  renders only the controls it changed, so read whether a field is open from the newest
+  answer that rendered it. (`lineAnswers`)
 - **The item field is a search of its own.** Leaving it fires a custom event,
   `lovInternalTab` with `_custom`, `filterString` and `immediate` (the page's
   `itemPickerKeyDown`), not a value change. (`enterItemEvent`)
@@ -273,9 +278,13 @@ Each of these cost a debugging session. The fix is in the code; this is why it i
   locator flexfield's search popup (`kf1SPOP`). Only an unknown subinventory answers
   "Invalid value". Check that the next field opened and that no search was bound.
   (`isDisabled`, `opensFlexfieldSearch`)
-- **Quantity is not checked on entry.** 1 is accepted against 0 available. The page's
-  "Line N: Availability" panel shows available and on-hand at the most specific level entered
-  so far, so read it after the source locator. (`readAvailability`)
+- **Availability is counted for the move.** The page's "Line N: Availability" panel shows
+  available and on-hand at the source, and recounts available once the destination is entered:
+  1 at BACKSTOCK SPO.01.01 became 0 for a move to STAGING, which held −1 of the item. After the
+  quantity it shows the source's figure again, so read it just before the quantity.
+- **A quantity over what is available opens a question, not an error**: popup
+  `AT1:QtyWarnSubinvDef` (INV-2415144) is bound with no message; going on regardless ends in
+  error INV-2415089. Refuse the line; never answer Yes. (`readAvailability`, `opensPopup`)
 - **Submit posts the whole page.** The button has no partial submit: send a plain form post
   with no `PROCESS`, `RENDER` or `DELTAS` (`AdfWindow.submitPage`). Fusion answers with a new,
   empty form and no message, and posts the transactions some seconds later, a pair per line

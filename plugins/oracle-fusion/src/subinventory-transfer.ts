@@ -1,5 +1,5 @@
 import { ToolError } from '@opentabs-dev/plugin-sdk';
-import { isDisabled, type RichResponse } from './adf-protocol.js';
+import { opensPopup } from './adf-protocol.js';
 import { opensFlexfieldSearch } from './flexfield.js';
 import {
   createFormTask,
@@ -16,7 +16,8 @@ import {
   ITEM_FIELD,
   type InventoryForm,
   type LineEntry,
-  readAvailability,
+  lineAnswers,
+  linesPopupId,
   refusalOf,
   sameText,
   unexpectedLineControls,
@@ -30,8 +31,10 @@ import { refusedBy } from './search-screen.js';
  * between subinventories and locators of the organization the user's session has selected.
  *
  * The page takes a line only once its Type is chosen. A line's fields open in this order:
- * item, source subinventory and locator, destination subinventory and locator, quantity.
- * The page accepts any quantity, so the source's availability is checked here.
+ * item, source subinventory and locator, destination subinventory and locator, quantity,
+ * passing over the locator of a subinventory that keeps none. The page answers a quantity
+ * over what is available with a warning rather than an error, so the source's availability
+ * is checked here.
  */
 
 export const TRANSFER_TASK = 'Create Subinventory Transfer';
@@ -65,15 +68,32 @@ type LineField = keyof typeof LINE_FIELDS;
 export const lineFieldId = (form: InventoryForm, row: string, field: LineField): string =>
   `${form.tableId}:${row}:${LINE_FIELDS[field]}`;
 
+/** The warning Fusion opens for a line that moves more stock than is available, within the lines region. */
+const QUANTITY_WARNING = 'QtyWarnSubinvDef';
+
 /** One line of a transfer, as the caller gives it. */
 export interface TransferLine {
   item: string;
   fromSubinventory: string;
+  /** Empty for a subinventory that keeps no locators. */
   fromLocator: string;
   toSubinventory: string;
+  /** Empty for a subinventory that keeps no locators. */
   toLocator: string;
   quantity: number;
 }
+
+/** The two places of a line, by the fields that name each and the field that opens once it is taken. */
+const PLACES = {
+  source: { subinventory: 'fromSubinventory', locator: 'fromLocator', next: 'toSubinventory' },
+  destination: { subinventory: 'toSubinventory', locator: 'toLocator', next: 'quantity' },
+} as const satisfies Record<string, { subinventory: LineField; locator: LineField; next: LineField }>;
+
+type Place = keyof typeof PLACES;
+
+/** A subinventory and locator as messages name them: the subinventory alone when it keeps no locators. */
+const placeName = (subinventory: string, locator: string): string =>
+  locator ? `${subinventory} ${locator}` : subinventory;
 
 /** The two transactions a transfer line posts: stock leaving the source and arriving at the destination. */
 export interface PostedPair {
@@ -135,6 +155,11 @@ const sourceKey = (line: TransferLine): string =>
 /**
  * Enters one line on the row Add created, checking each value as Fusion takes it, and the
  * quantity against what the source can give once the lines before it have drawn on it.
+ *
+ * A subinventory that keeps no locators leaves its locator locked and opens the field after
+ * it. Fusion counts what the source has available for the move once the destination is
+ * entered, so the quantity is checked against the availability shown then; a quantity
+ * Fusion still warns is more than is available is refused rather than confirmed.
  */
 export const enterLine = async (
   session: FormSession,
@@ -146,15 +171,40 @@ export const enterLine = async (
   const organization = form.organization;
   const field = (name: LineField) => lineFieldId(form, row, name);
   const refused = (reason: string): LineEntry => ({ status: 'refused', reason });
-  /** A field that stays locked means Fusion did not take the value entered before it. */
-  const locked = (response: RichResponse, next: LineField) => isDisabled(response, field(next)) !== false;
+  const answers = lineAnswers(session);
+  const isOpen = (name: LineField): boolean => answers.isOpen(field(name));
 
-  let shown = await enter(session, field('item'), line.item, (itemField, fields) =>
+  /** Enters the subinventory and locator of one place; why Fusion did not take them, or null. */
+  const enterPlace = async (place: Place): Promise<string | null> => {
+    const fields = PLACES[place];
+    const subinventory = line[fields.subinventory];
+    const locator = line[fields.locator];
+    const subinventoryAnswer = await answers.enter(field(fields.subinventory), subinventory);
+    const subinventoryRefusal = refusalOf(subinventoryAnswer, 'subinventory', subinventory, organization);
+    if (subinventoryRefusal) return subinventoryRefusal;
+
+    if (!isOpen(fields.locator)) {
+      if (!isOpen(fields.next)) return `Oracle Fusion did not take subinventory ${subinventory}.`;
+      return locator
+        ? `Subinventory ${subinventory} keeps no locators in ${organization}; leave the ${place} locator out.`
+        : null;
+    }
+    if (!locator) return `Subinventory ${subinventory} keeps its stock by locator; give the line's ${place} locator.`;
+    const locatorAnswer = await answers.enter(field(fields.locator), locator);
+    if (opensFlexfieldSearch(locatorAnswer, field(fields.locator))) {
+      return `Oracle Fusion has no locator ${locator} in subinventory ${subinventory}.`;
+    }
+    const locatorRefusal = refusalOf(locatorAnswer, 'locator', locator, organization);
+    if (locatorRefusal) return locatorRefusal;
+    return isOpen(fields.next) ? null : `Oracle Fusion did not take locator ${locator}.`;
+  };
+
+  let shown = await answers.enter(field('item'), line.item, (itemField, fields) =>
     enterItemEvent(itemField, line.item, fields),
   );
   const itemRefusal = refusalOf(shown, 'item', line.item, organization);
   if (itemRefusal) return refused(itemRefusal);
-  if (locked(shown, 'fromSubinventory')) return refused(`Oracle Fusion has no item ${line.item} in ${organization}.`);
+  if (!isOpen('fromSubinventory')) return refused(`Oracle Fusion has no item ${line.item} in ${organization}.`);
   const extra = unexpectedLineControls(session.fields, form, row, Object.values(LINE_FIELDS));
   if (extra.length > 0) {
     return refused(
@@ -163,43 +213,29 @@ export const enterLine = async (
     );
   }
 
-  shown = await enter(session, field('fromSubinventory'), line.fromSubinventory, fieldChangeEvent);
-  const fromSubinventoryRefusal = refusalOf(shown, 'subinventory', line.fromSubinventory, organization);
-  if (fromSubinventoryRefusal) return refused(fromSubinventoryRefusal);
-  if (locked(shown, 'fromLocator')) return refused(`Oracle Fusion did not take subinventory ${line.fromSubinventory}.`);
-
-  shown = await enter(session, field('fromLocator'), line.fromLocator, fieldChangeEvent);
-  if (opensFlexfieldSearch(shown, field('fromLocator'))) {
-    return refused(`Oracle Fusion has no locator ${line.fromLocator} in subinventory ${line.fromSubinventory}.`);
+  for (const place of ['source', 'destination'] as const) {
+    const placeRefusal = await enterPlace(place);
+    if (placeRefusal) return refused(placeRefusal);
   }
-  const fromLocatorRefusal = refusalOf(shown, 'locator', line.fromLocator, organization);
-  if (fromLocatorRefusal) return refused(fromLocatorRefusal);
-  if (locked(shown, 'toSubinventory')) return refused(`Oracle Fusion did not take locator ${line.fromLocator}.`);
-  const availability = readAvailability(shown);
+
+  const availability = answers.availability();
   if (!availability) throw ToolError.internal(`The Oracle Fusion ${form.task} page showed no availability.`);
+  const move = `at ${placeName(line.fromSubinventory, line.fromLocator)} for a move to ${placeName(line.toSubinventory, line.toLocator)}`;
   const earlier = drawn.get(sourceKey(line)) ?? 0;
   if (earlier + line.quantity > availability.available) {
     return refused(
-      `${availability.available} ${availability.uom} of ${line.item} is available at ${line.fromSubinventory} ` +
-        `${line.fromLocator} (${availability.onHand} on hand); this line asks for ${line.quantity}` +
+      `${availability.available} ${availability.uom} of ${line.item} is available ${move} ` +
+        `(${availability.onHand} on hand); this line asks for ${line.quantity}` +
         `${earlier > 0 ? ` after earlier lines took ${earlier}` : ''}.`,
     );
   }
 
-  shown = await enter(session, field('toSubinventory'), line.toSubinventory, fieldChangeEvent);
-  const toSubinventoryRefusal = refusalOf(shown, 'subinventory', line.toSubinventory, organization);
-  if (toSubinventoryRefusal) return refused(toSubinventoryRefusal);
-  if (locked(shown, 'toLocator')) return refused(`Oracle Fusion did not take subinventory ${line.toSubinventory}.`);
-
-  shown = await enter(session, field('toLocator'), line.toLocator, fieldChangeEvent);
-  if (opensFlexfieldSearch(shown, field('toLocator'))) {
-    return refused(`Oracle Fusion has no locator ${line.toLocator} in subinventory ${line.toSubinventory}.`);
+  shown = await answers.enter(field('quantity'), String(line.quantity));
+  if (opensPopup(shown, linesPopupId(form, QUANTITY_WARNING))) {
+    return refused(
+      `Oracle Fusion warned that ${line.quantity} ${availability.uom} of ${line.item} is more than is available ${move}.`,
+    );
   }
-  const toLocatorRefusal = refusalOf(shown, 'locator', line.toLocator, organization);
-  if (toLocatorRefusal) return refused(toLocatorRefusal);
-  if (locked(shown, 'quantity')) return refused(`Oracle Fusion did not take locator ${line.toLocator}.`);
-
-  shown = await enter(session, field('quantity'), String(line.quantity), fieldChangeEvent);
   const quantityRefusal = refusalOf(shown, 'quantity', String(line.quantity), organization);
   if (quantityRefusal) return refused(quantityRefusal);
 

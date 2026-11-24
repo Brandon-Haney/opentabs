@@ -118,18 +118,35 @@ describe('enterLine', () => {
     quantity: 1,
   };
 
-  /** A response enabling the line field named, with any more HTML and script. */
-  const enabling = (field: string, html = '', script = '') =>
-    respond(html, `new AdfRichInputText('${ROW}:${field}',{'autoSubmit':true})${script ? `,${script}` : ''}`);
+  /** A response setting up the line fields named, each enabled or disabled, with any more HTML. */
+  const settingUp = (states: Record<string, boolean>, html = '') =>
+    respond(
+      html,
+      Object.entries(states)
+        .map(
+          ([field, enabled]) =>
+            `new AdfRichInputText('${ROW}:${field}',{${enabled ? '' : "'disabled':true,"}'autoSubmit':true})`,
+        )
+        .join(','),
+    );
+
+  /** A response enabling the line field named, with any more HTML. */
+  const enabling = (field: string, html = '') => settingUp({ [field]: true }, html);
+
+  const itemTaken = enabling('subinventoryCodeId', `<input name="${ROW}:transactionUnitOfMeasureId" value="EACH">`);
 
   const accepted = (available = 4) => [
-    enabling('subinventoryCodeId', `<input name="${ROW}:transactionUnitOfMeasureId" value="EACH">`),
+    itemTaken,
     enabling('kf1CS'),
     enabling('transferSubinventoryId', availabilityHtml(available)),
     enabling('kf2CS'),
     enabling('txnQty'),
     respond(''),
   ];
+
+  /** The answer to a subinventory that keeps no locators: its locator stays locked and the next field opens. */
+  const withoutLocators = (locator: string, next: string, html = '') =>
+    settingUp({ [locator]: false, [next]: true }, html);
 
   test('enters every field in order and reads the availability at the source locator', async () => {
     const { formSession, events } = session(accepted());
@@ -185,14 +202,128 @@ describe('enterLine', () => {
 
   test('refuses more than the source has available, counting earlier lines from it', async () => {
     const drawn = new Map([[JSON.stringify(['1515-FIL', 'SALESFLOOR', 'P03.02']), 3]]);
-    const { formSession, events } = session(accepted(4).slice(0, 3));
+    const { formSession, events } = session(accepted(4).slice(0, 5));
     expect(await enterLine(formSession, '0', { ...line, quantity: 2 }, drawn)).toEqual({
       status: 'refused',
       reason:
-        '4 EACH of 1515-FIL is available at SALESFLOOR P03.02 (4 on hand); this line asks for 2 after earlier ' +
-        'lines took 3.',
+        '4 EACH of 1515-FIL is available at SALESFLOOR P03.02 for a move to BACKSTOCK 101.01.00 (4 on hand); ' +
+        'this line asks for 2 after earlier lines took 3.',
     });
-    expect(events).toHaveLength(3);
+    expect(events).toHaveLength(5);
+  });
+
+  test('checks the quantity against the availability Fusion shows once the destination is entered', async () => {
+    const [item, fromSubinventory, fromLocator] = accepted(1);
+    const recounted = withoutLocators('kf2CS', 'txnQty', availabilityHtml(0, 1));
+    const { formSession, events } = session([
+      item as RichResponse,
+      fromSubinventory as RichResponse,
+      fromLocator as RichResponse,
+      recounted,
+    ]);
+    expect(await enterLine(formSession, '0', { ...line, toSubinventory: 'STAGING', toLocator: '' }, new Map())).toEqual(
+      {
+        status: 'refused',
+        reason:
+          '0 EACH of 1515-FIL is available at SALESFLOOR P03.02 for a move to STAGING (1 on hand); this line asks for 1.',
+      },
+    );
+    expect(events).toHaveLength(4);
+  });
+
+  test('refuses a quantity Fusion warns is more than is available, rather than confirming it', async () => {
+    const warned = respond('', popupBinding(`${AP}:AT1:QtyWarnSubinvDef`));
+    const { formSession } = session([...accepted().slice(0, 5), warned]);
+    expect(await enterLine(formSession, '0', line, new Map())).toEqual({
+      status: 'refused',
+      reason:
+        'Oracle Fusion warned that 1 EACH of 1515-FIL is more than is available at SALESFLOOR P03.02 for a move to ' +
+        'BACKSTOCK 101.01.00.',
+    });
+  });
+
+  test('moves stock into a subinventory that keeps no locators, and refuses a locator for it', async () => {
+    const [item, fromSubinventory, fromLocator] = accepted();
+    const intoStaging = { ...line, toSubinventory: 'STAGING', toLocator: '' };
+    const noLocators = withoutLocators('kf2CS', 'txnQty');
+
+    const without = session([
+      item as RichResponse,
+      fromSubinventory as RichResponse,
+      fromLocator as RichResponse,
+      noLocators,
+      respond(''),
+    ]);
+    expect(await enterLine(without.formSession, '0', intoStaging, new Map())).toMatchObject({ status: 'entered' });
+    expect(without.events.map(event => event.source)).toEqual([
+      `${ROW}:ip1:lovTxtId`,
+      `${ROW}:subinventoryCodeId`,
+      `${ROW}:kf1CS`,
+      `${ROW}:transferSubinventoryId`,
+      `${ROW}:txnQty`,
+    ]);
+
+    const withLocator = session([
+      item as RichResponse,
+      fromSubinventory as RichResponse,
+      fromLocator as RichResponse,
+      noLocators,
+    ]);
+    expect(await enterLine(withLocator.formSession, '0', { ...intoStaging, toLocator: 'S01' }, new Map())).toEqual({
+      status: 'refused',
+      reason: 'Subinventory STAGING keeps no locators in GA0081; leave the destination locator out.',
+    });
+  });
+
+  test('takes stock out of a subinventory that keeps no locators', async () => {
+    const [item, , , toSubinventory, toLocator, quantity] = accepted();
+    const noLocators = withoutLocators('kf1CS', 'transferSubinventoryId', availabilityHtml(4));
+    const { formSession, events } = session([
+      item as RichResponse,
+      noLocators,
+      toSubinventory as RichResponse,
+      toLocator as RichResponse,
+      quantity as RichResponse,
+    ]);
+    expect(
+      await enterLine(formSession, '0', { ...line, fromSubinventory: 'STAGING', fromLocator: '' }, new Map()),
+    ).toEqual({ status: 'entered', uom: 'EACH', availability: { available: 4, onHand: 4, uom: 'EACH' } });
+    expect(events.map(event => event.source)).toEqual([
+      `${ROW}:ip1:lovTxtId`,
+      `${ROW}:subinventoryCodeId`,
+      `${ROW}:transferSubinventoryId`,
+      `${ROW}:kf2CS`,
+      `${ROW}:txnQty`,
+    ]);
+  });
+
+  test('refuses a line without a locator in a subinventory that keeps stock by locator', async () => {
+    const [item, fromSubinventory, fromLocator, toSubinventory] = accepted();
+    const { formSession } = session([
+      item as RichResponse,
+      fromSubinventory as RichResponse,
+      fromLocator as RichResponse,
+      toSubinventory as RichResponse,
+    ]);
+    expect(await enterLine(formSession, '0', { ...line, toLocator: '' }, new Map())).toEqual({
+      status: 'refused',
+      reason: "Subinventory BACKSTOCK keeps its stock by locator; give the line's destination locator.",
+    });
+  });
+
+  test('refuses a subinventory after which neither its locator nor the next field opens', async () => {
+    const [item, fromSubinventory, fromLocator] = accepted();
+    const nothingOpened = settingUp({ kf2CS: false, txnQty: false });
+    const { formSession } = session([
+      item as RichResponse,
+      fromSubinventory as RichResponse,
+      fromLocator as RichResponse,
+      nothingOpened,
+    ]);
+    expect(await enterLine(formSession, '0', line, new Map())).toEqual({
+      status: 'refused',
+      reason: 'Oracle Fusion did not take subinventory BACKSTOCK.',
+    });
   });
 
   test('refuses an item that asks for more than a quantity, such as serial numbers', async () => {

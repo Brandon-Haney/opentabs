@@ -180,6 +180,13 @@ export const readAvailability = (response: RichResponse): Availability | null =>
 };
 
 /**
+ * Client id of a popup the lines table's region holds, by the end of its id, such as the
+ * warning a form opens for a quantity over what is available.
+ */
+export const linesPopupId = (form: InventoryForm, popup: string): string =>
+  `${form.tableId.slice(0, form.tableId.lastIndexOf(':_ATp:'))}:${popup}`;
+
+/**
  * Key of the row Add created: the one row a response shows that was not there before, which
  * the page selects. Null when Add created none.
  */
@@ -265,6 +272,47 @@ export const enter = (
 ): Promise<RichResponse> => {
   session.fields[field] = value;
   return send(session, event(field, session.fields));
+};
+
+/**
+ * The answers Fusion gave while one line was entered. An answer renders only the controls it
+ * changed, so a field stands as the newest answer that rendered it left it.
+ */
+export interface LineAnswers {
+  /** Enters a value in a field of the line, as `enter` does, and keeps Fusion's answer. */
+  enter(
+    field: string,
+    value: string,
+    event?: (field: string, fields: Record<string, string>) => RichEvent,
+  ): Promise<RichResponse>;
+  /** Whether a field is open for entry; closed when no answer has rendered it. */
+  isOpen(field: string): boolean;
+  /** The availability the newest answer showing one showed; null when none has. */
+  availability(): Availability | null;
+}
+
+/** Starts keeping the answers to one line's entry. */
+export const lineAnswers = (session: FormSession): LineAnswers => {
+  const answers: RichResponse[] = [];
+  const newestFirst = () => [...answers].reverse();
+  return {
+    enter: async (field, value, event = fieldChangeEvent) => {
+      const shown = await enter(session, field, value, event);
+      answers.push(shown);
+      return shown;
+    },
+    isOpen: field => {
+      for (const shown of newestFirst()) {
+        const disabled = isDisabled(shown, field);
+        if (disabled !== null) return !disabled;
+      }
+      return false;
+    },
+    availability: () =>
+      newestFirst()
+        .map(readAvailability)
+        .find(found => found !== null) ?? null,
+  };
 };
 
 /** Why Fusion refused a value, in the words of its message, naming the value when Fusion did not know it. */

@@ -17,7 +17,8 @@ import {
   ITEM_FIELD,
   type InventoryForm,
   type LineEntry,
-  readAvailability,
+  lineAnswers,
+  linesPopupId,
   refusalOf,
   sameText,
   unexpectedLineControls,
@@ -238,9 +239,8 @@ type LineField = keyof typeof LINE_FIELDS;
 export const adjustmentLineFieldId = (form: InventoryForm, row: string, field: LineField): string =>
   `${form.tableId}:${row}:${LINE_FIELDS[field]}`;
 
-/** The warning Fusion opens for a line that takes more stock than is available. */
-export const quantityWarningId = (form: InventoryForm): string =>
-  `${form.tableId.slice(0, form.tableId.lastIndexOf(':_ATp:'))}:QtyWarning`;
+/** The warning Fusion opens for a line that takes more stock than is available, within the lines region. */
+const QUANTITY_WARNING = 'QtyWarning';
 
 /** One line of an adjustment, as the caller gives it. */
 export interface AdjustmentLine {
@@ -271,24 +271,13 @@ export const enterAdjustmentLine = async (
   const field = (name: LineField) => adjustmentLineFieldId(form, row, name);
   const current = (name: LineField) => session.fields[field(name)] ?? '';
   const refused = (reason: string): LineEntry => ({ status: 'refused', reason });
-  const answers: RichResponse[] = [];
-  const enterField = async (
+  const answers = lineAnswers(session);
+  const enterField = (
     name: LineField,
     value: string,
-    event: (id: string, fields: Record<string, string>) => RichEvent = fieldChangeEvent,
-  ): Promise<RichResponse> => {
-    const shown = await enter(session, field(name), value, event);
-    answers.push(shown);
-    return shown;
-  };
-  /** Whether a field is open for entry, as the newest answer that set it up left it. */
-  const isOpen = (name: LineField): boolean => {
-    for (const shown of [...answers].reverse()) {
-      const disabled = isDisabled(shown, field(name));
-      if (disabled !== null) return !disabled;
-    }
-    return false;
-  };
+    event?: (id: string, fields: Record<string, string>) => RichEvent,
+  ): Promise<RichResponse> => answers.enter(field(name), value, event);
+  const isOpen = (name: LineField): boolean => answers.isOpen(field(name));
 
   let shown = await enterField('item', line.item, (itemField, fields) => enterItemEvent(itemField, line.item, fields));
   const itemRefusal = refusalOf(shown, 'item', line.item, organization);
@@ -328,13 +317,9 @@ export const enterAdjustmentLine = async (
     );
   }
 
-  const availability =
-    answers
-      .map(readAvailability)
-      .reverse()
-      .find(found => found !== null) ?? null;
+  const availability = answers.availability();
   shown = await enterField('quantity', String(line.quantity));
-  if (opensPopup(shown, quantityWarningId(form))) {
+  if (opensPopup(shown, linesPopupId(form, QUANTITY_WARNING))) {
     return refused(
       availability
         ? `${availability.available} ${availability.uom} of ${line.item} is available at ${placeOf(line)} ` +

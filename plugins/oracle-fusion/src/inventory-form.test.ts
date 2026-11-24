@@ -11,6 +11,8 @@ import {
   formDate,
   judgeSubmitAnswer,
   type LineEntry,
+  lineAnswers,
+  linesPopupId,
   readAvailability,
   readInventoryForm,
   showButtonsEvent,
@@ -172,6 +174,49 @@ describe('reading the page’s answers', () => {
       accepted: false,
       text: 'Oracle Fusion did not return an empty Create Something form after Submit.',
     });
+  });
+
+  test('names a popup of the lines region by the end of its id', () => {
+    expect(linesPopupId(form, 'QtyWarning')).toBe(`${AP}:AT1:QtyWarning`);
+  });
+});
+
+describe('lineAnswers', () => {
+  const field = (id: string) => `${ROW}:${id}`;
+  const settingUp = (states: Record<string, boolean>, html = '') =>
+    respond(
+      html,
+      Object.entries(states)
+        .map(([id, enabled]) => `new AdfRichInputText('${field(id)}',{${enabled ? '' : "'disabled':true"}})`)
+        .join(','),
+    );
+
+  test('reads a field as the newest answer that rendered it left it, and closed before any has', async () => {
+    const { adfWindow, events } = scriptedWindow([
+      settingUp({ locator: true, qty: false }),
+      settingUp({ qty: true }),
+      settingUp({ locator: false }),
+    ]);
+    const answers = lineAnswers({ adfWindow, form, fields: {} });
+    expect(answers.isOpen(field('locator'))).toBe(false);
+    await answers.enter(field('subinventory'), 'SALESFLOOR');
+    await answers.enter(field('locator'), 'P03.02');
+    expect([answers.isOpen(field('locator')), answers.isOpen(field('qty'))]).toEqual([true, true]);
+    await answers.enter(field('qty'), '1');
+    expect([answers.isOpen(field('locator')), answers.isOpen(field('qty'))]).toEqual([false, true]);
+    expect(events.map(event => [event.source, event.fields?.[event.source]])).toEqual([
+      [field('subinventory'), 'SALESFLOOR'],
+      [field('locator'), 'P03.02'],
+      [field('qty'), '1'],
+    ]);
+  });
+
+  test('reads the availability the newest answer showing one showed', async () => {
+    const { adfWindow } = scriptedWindow([respond(availabilityHtml(4)), respond(availabilityHtml(0, 4)), respond('')]);
+    const answers = lineAnswers({ adfWindow, form, fields: {} });
+    expect(answers.availability()).toBeNull();
+    for (const id of ['subinventory', 'destination', 'qty']) await answers.enter(field(id), 'x');
+    expect(answers.availability()).toEqual({ available: 0, onHand: 4, uom: 'EACH' });
   });
 });
 

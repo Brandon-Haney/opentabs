@@ -17,12 +17,13 @@ export const createSubinventoryTransfer = defineTool({
   description:
     'Move stock between subinventories and locators of one inventory organization, as Create Subinventory ' +
     'Transfer does in Inventory Management: one transaction for all the lines given. Each line is checked as ' +
-    'Fusion takes it — the item, both subinventories and locators, and that the source locator has the ' +
-    'quantity available, counting earlier lines from the same locator — and nothing is submitted unless ' +
-    'every line passes. Items needing serial or lot numbers are refused. The organization must be the one ' +
-    'Fusion has selected for the work area. Fusion answers Submit without a message, so the transfer is read ' +
-    'back from Review Completed Transactions and each line returns its two transactions. Runs in a ' +
-    'background session.',
+    'Fusion takes it — the item, both subinventories and locators, and that the source has the quantity ' +
+    'available for the move, as Fusion counts it once the destination is entered, counting earlier lines ' +
+    'from the same source — and nothing is submitted unless every line passes. Leave a locator out for a ' +
+    'subinventory that keeps no locators. Items needing serial or lot numbers are refused. The organization ' +
+    'must be the one Fusion has selected for the work area. Fusion answers Submit without a message, so the ' +
+    'transfer is read back from Review Completed Transactions and each line returns its two transactions. ' +
+    'Runs in a background session.',
   summary: 'Move stock between subinventories and locators',
   icon: 'move',
   group: 'Inventory',
@@ -36,9 +37,19 @@ export const createSubinventoryTransfer = defineTool({
         z.object({
           item: z.string().min(1).describe('Exact item number'),
           from_subinventory: z.string().min(1).describe('Subinventory the stock leaves (e.g., "SALESFLOOR")'),
-          from_locator: z.string().min(1).describe('Locator the stock leaves (e.g., "P03.02")'),
-          to_subinventory: z.string().min(1).describe('Subinventory the stock goes to'),
-          to_locator: z.string().min(1).describe('Locator the stock goes to'),
+          from_locator: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              'Locator the stock leaves (e.g., "P03.02"); leave it out only for a subinventory that keeps no locators',
+            ),
+          to_subinventory: z.string().min(1).describe('Subinventory the stock goes to (e.g., "STAGING")'),
+          to_locator: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('Locator the stock goes to; leave it out only for a subinventory that keeps no locators'),
           quantity: z.number().positive().describe('Quantity to move, in the item’s primary unit of measure'),
         }),
       )
@@ -64,19 +75,22 @@ export const createSubinventoryTransfer = defineTool({
           line: z.number().int().describe('Line number, in the order given'),
           item: z.string(),
           from_subinventory: z.string(),
-          from_locator: z.string(),
+          from_locator: z.string().describe('Empty for a subinventory that keeps no locators'),
           to_subinventory: z.string(),
-          to_locator: z.string(),
+          to_locator: z.string().describe('Empty for a subinventory that keeps no locators'),
           quantity: z.number(),
           uom: z.string().nullable().describe('Unit of measure Fusion entered the quantity in; null when not reached'),
           available_before: z
             .number()
             .nullable()
-            .describe('Quantity available at the source locator before the transfer; null when not reached'),
+            .describe(
+              'Quantity available at the source for the move before the transfer, as Fusion counts it once the ' +
+                'destination is entered; null when not reached',
+            ),
           on_hand_before: z
             .number()
             .nullable()
-            .describe('Quantity on hand at the source locator before the transfer; null when not reached'),
+            .describe('Quantity on hand at the source before the transfer; null when not reached'),
           outcome: z
             .enum(['transferred', 'refused', 'not_submitted', 'failed', 'unverified'])
             .describe(
@@ -96,9 +110,9 @@ export const createSubinventoryTransfer = defineTool({
     const lines: TransferLine[] = params.lines.map(line => ({
       item: line.item.trim(),
       fromSubinventory: line.from_subinventory.trim(),
-      fromLocator: line.from_locator.trim(),
+      fromLocator: line.from_locator?.trim() ?? '',
       toSubinventory: line.to_subinventory.trim(),
-      toLocator: line.to_locator.trim(),
+      toLocator: line.to_locator?.trim() ?? '',
       quantity: line.quantity,
     }));
     const unmoved = lines.findIndex(
@@ -107,7 +121,7 @@ export const createSubinventoryTransfer = defineTool({
         line.fromLocator.toUpperCase() === line.toLocator.toUpperCase(),
     );
     if (unmoved >= 0) {
-      throw ToolError.validation(`Line ${unmoved + 1} moves stock to the locator it is already in.`);
+      throw ToolError.validation(`Line ${unmoved + 1} moves stock to where it already is.`);
     }
 
     const attempt = await transferStock(params.organization.trim(), lines, report);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { LineEntry } from '../inventory-form.js';
+import { MOVEMENT_REQUEST_COLUMNS, type RequestLine } from '../movement-requests.js';
 
 // ---------------------------------------------------------------------------
 // Pagination
@@ -489,30 +490,30 @@ export const movementRequestLineSchema = z.object({
     .describe('Every other column of the table (lot, project, ship-to location and so on), keyed by heading'),
 });
 
-/** Column heading of each field on the Manage Movement Requests page. */
-const MOVEMENT_REQUEST_COLUMNS = {
-  movement_request: 'Movement Request',
-  line_number: 'Line Number',
-  movement_request_type: 'Movement Request Type',
-  transaction_type: 'Transaction Type',
-  item: 'Item',
-  item_description: 'Item Description',
-  requested_quantity: 'Requested Quantity',
-  delivered_quantity: 'Delivered Quantity',
-  uom: 'UOM Name',
-  line_status: 'Line Status',
-  required_date: 'Required Date',
-  source_subinventory: 'Source Subinventory',
-  source_locator: 'Source Locator',
-  destination_subinventory: 'Destination Subinventory',
-  destination_locator: 'Destination Locator',
-  reason: 'Reason',
-  requester: 'Requester',
-  store_invoice: 'Store # - Invoice #',
-  created_by: 'Created By',
-} as const;
-
 const KNOWN_MOVEMENT_REQUEST_COLUMNS = new Set<string>(Object.values(MOVEMENT_REQUEST_COLUMNS));
+
+/** A movement request line's status before a close and after it. */
+export const requestLineStatusSchema = z.object({
+  line: z.number().int().describe('Line number'),
+  item: z.string().describe('Item number of the line'),
+  status_before: z.string().describe('Line status before the call'),
+  status_after: z
+    .string()
+    .nullable()
+    .describe('Line status read back after a close, or the status before when nothing was sent; null when unknown'),
+});
+
+/**
+ * Each line's status before a close and after it: read back from `after`, or null for every
+ * line when the request could not be read back.
+ */
+export const mapLineStatuses = (before: RequestLine[], after: RequestLine[] | null) =>
+  before.map(line => ({
+    line: line.line,
+    item: line.item,
+    status_before: line.status,
+    status_after: after ? (after.find(read => read.line === line.line)?.status ?? null) : null,
+  }));
 
 export const mapMovementRequestLine = (row: ExportedRow) => {
   const column = MOVEMENT_REQUEST_COLUMNS;

@@ -98,11 +98,17 @@ export const parseLabelledTable = (
   return rows;
 };
 
+/** Finds a button of an open dialog by the text it shows, such as Done or Yes. */
+export const findDialogButton = (response: RichResponse, dialog: OpenDialog, label: string): string | null =>
+  [...(response.document.getElementById(dialog.dialogId)?.querySelectorAll('button[id]') ?? [])].find(
+    button => elementText(button) === label,
+  )?.id ?? null;
+
 /**
- * Event that closes a dialog through its Done button, for dialogs that have one in place of
- * OK. The button's action is processed under the popup that holds the dialog.
+ * Event that clicks a button of a dialog's own, such as Done or Yes. The button's action is
+ * processed under the popup that holds the dialog.
  */
-const doneButtonEvent = (dialog: OpenDialog, button: string, fields: Record<string, string>): RichEvent => ({
+export const dialogButtonEvent = (dialog: OpenDialog, button: string, fields: Record<string, string>): RichEvent => ({
   source: button,
   payload: richEvent('action'),
   fields,
@@ -116,8 +122,6 @@ export const dismissDialogEvent = (
   dialog: OpenDialog,
   fields: Record<string, string>,
 ): RichEvent => {
-  const done = [...(response.document.getElementById(dialog.dialogId)?.querySelectorAll('button[id]') ?? [])].find(
-    button => elementText(button) === 'Done',
-  );
-  return done ? doneButtonEvent(dialog, done.id, fields) : closeDialogEvent(dialog, fields);
+  const done = findDialogButton(response, dialog, 'Done');
+  return done ? dialogButtonEvent(dialog, done, fields) : closeDialogEvent(dialog, fields);
 };

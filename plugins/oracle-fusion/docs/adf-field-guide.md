@@ -329,6 +329,34 @@ transfer (`inventory-form.ts` holds what they share). What differs:
   type Account Alias with the alias as Source Reference, and one transaction per line, positive
   in, negative out.
 
+### Close Line asks about the whole request (Manage Movement Requests)
+
+The results table's Actions menu acts on the selected line: Close Movement Request
+(`AT1:_ATp:comrh`) closes its whole request, and Close Movement Request Line (`clmrl`) closes
+that line. Cancel (`camrh`, `camrl`) sits beside them; the plugin never uses it.
+
+- **Each Close asks first.** The menu item is a server action that binds a Yes/No popup:
+  `AT1:closePp` for the request, `AT1:closeLinePp` for the line. Their content is lazy, so
+  the message arrives with the binding answer and names the selected row's request. A popup
+  fetched on its own (a `fetch` event) shows the buttons but an empty message. Yes and No
+  are buttons inside the dialog (`cb7`/`cb8`, `cb11`/`cb12`), clicked as an action processed
+  under the popup with its `_shown` delta. No changes nothing and re-renders nothing.
+  (`attemptClose`, `dialogButtonEvent`)
+- **The question cannot tell the two Closes apart.** Both read "If you close movement
+  request ATL081-597450, you can do nothing further with it other than view its content. Do
+  you want to continue?", for a line of a four-line request too. The line tool therefore
+  reads the whole request back and reports the lines it was not asked to close.
+- **No Close is offered for a closed line**: the menu item answers with nothing at all, no
+  popup and no message. (`unavailable`)
+- **The menu's disabled state is client-side.** The page renders the Close items disabled
+  until a row is selected, and the selection answer does not re-render them. The server
+  checks the selected row itself when the item is clicked.
+- **Each Close searches afresh.** A search folds the query panel, and the next search must
+  unfold it first (`search-screen` does). Row keys belong to the response that rendered
+  them, so each Close runs on the rows of its own search.
+- **Line numbers name a line; items do not.** One request can hold the same item on two
+  lines (ATL081-597450 lines 2 and 3), so a line is named by number and checked by item.
+
 ## Module map
 
 | Module | Responsibility |
@@ -343,7 +371,8 @@ transfer (`inventory-form.ts` holds what they share). What differs:
 | `flat-table.ts` | Plain table parsing, row keys, paging and selection state, Show All columns |
 | `tree-table.ts` | Tree tables: rows, expansion events |
 | `detail-page.ts` | Row links, label/value fields, sections, Done, leaving a tab through its close-tab warning |
-| `row-actions.ts` | Row selection, menu commands, dialogs (About This Record, availability, picks) |
+| `row-actions.ts` | Row selection, menu commands, dialogs and their buttons (About This Record, availability, picks) |
+| `movement-requests.ts` | Manage Movement Requests: its columns, a request's lines, Close Movement Request and Close Movement Request Line |
 | `lookup.ts` | A field's "Search and Select" dialog: partial-number matches, or every value it lists |
 | `attribute-fields.ts` | The Add Fields dialog of attributes: tree walk, Move, OK |
 | `item-page.ts` | The Manage Items item page: open from a row, Relationships sub-tabs, Cancel |

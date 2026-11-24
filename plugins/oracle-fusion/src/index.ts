@@ -4,6 +4,8 @@ import { INVENTORY_WORK_AREA_SETTING, INVENTORY_WORK_AREA_SETTING_LABEL } from '
 import { PURCHASE_ORDERS_WORK_AREA_SETTING, PURCHASE_ORDERS_WORK_AREA_SETTING_LABEL } from './procurement.js';
 import { PRODUCT_WORK_AREA_SETTING, PRODUCT_WORK_AREA_SETTING_LABEL } from './product-information.js';
 import { KEEP_SESSION_ALIVE_SETTING, startSessionKeepAlive } from './session-keep-alive.js';
+import { closeMovementRequest } from './tools/close-movement-request.js';
+import { closeMovementRequestLines } from './tools/close-movement-request-lines.js';
 import { closePoLines } from './tools/close-po-lines.js';
 import { createInventoryAdjustment } from './tools/create-inventory-adjustment.js';
 import { createSubinventoryTransfer } from './tools/create-subinventory-transfer.js';
@@ -83,6 +85,8 @@ class OracleFusionPlugin extends OpenTabsPlugin {
     },
   };
   readonly tools: ToolDefinition[] = [
+    closeMovementRequest,
+    closeMovementRequestLines,
     closePoLines,
     createInventoryAdjustment,
     createSubinventoryTransfer,

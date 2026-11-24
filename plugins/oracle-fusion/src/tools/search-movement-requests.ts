@@ -1,6 +1,7 @@
 import { defineTool, ToolError } from '@opentabs-dev/plugin-sdk';
 import { z } from 'zod';
 import { INVENTORY_TASKS, INVENTORY_WORK_AREA_SETTING_LABEL, inventoryWorkArea } from '../inventory.js';
+import { MANAGE_MOVEMENT_REQUESTS, MOVEMENT_REQUEST_LINES_TABLE } from '../movement-requests.js';
 import { renderedRowsWithDetails } from '../results.js';
 import type { Criterion } from '../search-page.js';
 import { createSearchScreen } from '../search-screen.js';
@@ -20,9 +21,9 @@ const screen = createSearchScreen({
   workArea: inventoryWorkArea,
   workAreaSetting: INVENTORY_WORK_AREA_SETTING_LABEL,
   category: INVENTORY_TASKS,
-  task: 'Manage Movement Requests',
+  task: MANAGE_MOVEMENT_REQUESTS,
   // The locators, reason and requester are columns the table hides by default.
-  results: renderedRowsWithDetails(/:_ATp:[^:]+$/, {
+  results: renderedRowsWithDetails(MOVEMENT_REQUEST_LINES_TABLE, {
     showAllColumns: true,
     sections: ['Additional Information'],
     lineCommand: 'View Picks',

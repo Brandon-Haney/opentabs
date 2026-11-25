@@ -110,6 +110,8 @@ export interface ToolProgressMessage {
   progress: number;
   total: number;
   message?: string;
+  /** The longest the step this report starts may run (ProgressOptions.stepTimeoutMs in the plugin SDK). */
+  stepTimeoutMs?: number;
 }
 
 /**

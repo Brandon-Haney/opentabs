@@ -130,6 +130,12 @@ async function handle(params: Input, context?: ToolHandlerContext): Promise<Outp
 }
 ```
 
+### Long steps and cancellation
+
+The platform ends a tool that reports nothing for 25 seconds. A step that waits on one long request (an upload, a token that arrives late) reports once with `stepTimeoutMs` set to its own timeout, `context?.reportProgress({ message: 'Uploading…', stepTimeoutMs: 125_000 })`, and the platform waits that long, up to its 295-second cap per call. Do not keep a call alive by repeating reports on `setInterval`: Chrome runs a background tab's timers as rarely as once a minute, so the repeats arrive too late and the call is cut off.
+
+`context.signal` aborts when the platform stops waiting for the call, after the caller has been told it failed. The handler itself keeps running in the page, so a tool about to take an irreversible step (sending a message, posting a record) calls `context?.signal?.throwIfAborted()` first.
+
 ## Local Files
 
 Adapters run in the page and cannot read the user's disk. A tool takes a file from the user's computer by declaring a string input field with `format: LOCAL_FILE_PATH_FORMAT` (`'local-file-path'`), e.g. `z.string().min(1).meta({ format: LOCAL_FILE_PATH_FORMAT }).describe('Absolute path of the file')`. When the tool is called, the MCP server reads every file the call names in such fields and sends the bytes to the extension with that dispatch; the handler reads them with `readLocalFile(context, params.path)` → `LocalFile { name, size, contentType, contentBase64 }` (content type inferred from the extension). `readLocalFile` throws a validation `ToolError` when no file arrived for that path or the platform predates local-file delivery.

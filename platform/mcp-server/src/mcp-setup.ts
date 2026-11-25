@@ -285,6 +285,8 @@ Multiple tabs may match a plugin. Use plugin_list_tabs to discover tabs and IDs.
 - "was denied by the user" → Do not retry without asking
 - "Too many concurrent dispatches" → Wait briefly and retry
 - Errors with retryAfterMs → Wait the specified duration before retrying
+- A write (send, post, create, update) that timed out, or whose page reloaded while it ran, may have partly happened → Check its result (read the chat, the sent items, the record) before running it again
+- A send or write the user approved fails, or only part of it can go through → Do not send a changed or smaller version on your own (the text without its attachments, fewer recipients). Tell the user what failed and ask; send what they approved or nothing
 
 ## Workflow Guidance
 

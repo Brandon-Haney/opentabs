@@ -8,6 +8,9 @@
  *   - Indeterminate progress (progress=0, total=0, message-only) flows through correctly
  *   - Progress resets the dispatch timeout, allowing tools to run past 30s
  *   - Tools without progress still time out at the default 30s/25s
+ *   - A report that declares a step timeout keeps a silent step alive past 30s
+ *   - A call the extension stops waiting for has its signal aborted in the page
+ *   - A page reload during a call is named in the error
  *
  * Prerequisites:
  *   - `npm run build` has been run (platform dist/ files exist)
@@ -210,6 +213,77 @@ test.describe('Progress-based timeout extension', () => {
 
     // Reset slow mode for clean teardown
     await testServer.setSlow(0);
+    await page.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Declared step timeouts, cancellation and page reloads
+// ---------------------------------------------------------------------------
+
+test.describe('Step timeouts, cancellation and page reloads', () => {
+  test('a step that declares its timeout runs past 30s on a single progress report', async ({
+    mcpServer,
+    testServer,
+    extensionContext,
+    mcpClient,
+  }) => {
+    // One report, then 32s of silence: past both the extension's 25s and the server's 30s default.
+    test.slow();
+    const page = await setupToolTest(mcpServer, testServer, extensionContext, mcpClient);
+
+    const result = await mcpClient.callToolWithProgress(
+      'e2e-test__wait_for_step',
+      { waitMs: 32_000, stepTimeoutMs: 40_000 },
+      { timeout: 60_000 },
+    );
+
+    expect(result.isError).toBe(false);
+    expect(parseToolResult(result.content).waitedMs).toBe(32_000);
+    expect(result.progressNotifications.length).toBe(1);
+
+    await page.close();
+  });
+
+  test('a call the extension stops waiting for is aborted in the page', async ({
+    mcpServer,
+    testServer,
+    extensionContext,
+    mcpClient,
+  }) => {
+    // Waits for the extension's 25s no-progress timeout.
+    test.slow();
+    const page = await setupToolTest(mcpServer, testServer, extensionContext, mcpClient);
+
+    const result = await mcpClient.callTool('e2e-test__wait_for_step', { waitMs: 40_000 });
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('timed out after 25000ms');
+    expect(result.content).toContain('check before running it again');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.getAttribute('data-e2e-aborted')), { timeout: 5_000 })
+      .toContain('timed out after 25000ms');
+
+    await page.close();
+  });
+
+  test('a page that reloads while a tool runs is named in the error', async ({
+    mcpServer,
+    testServer,
+    extensionContext,
+    mcpClient,
+  }) => {
+    const page = await setupToolTest(mcpServer, testServer, extensionContext, mcpClient);
+
+    const pending = mcpClient.callTool('e2e-test__wait_for_step', { waitMs: 15_000 });
+    // Let the dispatch reach the page before reloading it.
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+    await page.reload();
+
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('The page reloaded or navigated away while the tool was running');
+
     await page.close();
   });
 });

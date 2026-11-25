@@ -19,6 +19,7 @@ import { sdkGetLocalStorage } from './tools/sdk-get-local-storage.js';
 import { sdkGetPageGlobal } from './tools/sdk-get-page-global.js';
 import { sdkRetry } from './tools/sdk-retry.js';
 import { slowWithProgress } from './tools/slow-with-progress.js';
+import { waitForStep } from './tools/wait-for-step.js';
 import { sdkWaitForSelector } from './tools/sdk-wait-for-selector.js';
 import { sdkFetchErrorCategories } from './tools/sdk-fetch-error-categories.js';
 import { indeterminateProgress } from './tools/indeterminate-progress.js';
@@ -74,6 +75,7 @@ class E2eTestPlugin extends OpenTabsPlugin {
     sdkGetPageGlobal,
     sdkRetry,
     slowWithProgress,
+    waitForStep,
     sdkFetchErrorCategories,
     indeterminateProgress,
     noDisplayName,

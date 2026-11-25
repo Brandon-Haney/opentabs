@@ -44,6 +44,7 @@ import {
   getConfiguredToolPermission,
   getMergedTabMapping,
   MAX_DISPATCH_TIMEOUT_MS,
+  STEP_TIMEOUT_MARGIN_MS,
 } from './state.js';
 import { getSessionId, trackEvent } from './telemetry.js';
 import { version } from './version.js';
@@ -782,7 +783,8 @@ const handleConfigSetPluginSettings = async (
  * Handle tool.progress notification from the extension.
  * Looks up the pending dispatch by dispatchId, invokes the onProgress callback
  * to emit an MCP ProgressNotification to the client, and resets the dispatch
- * timeout timer (the tool is alive). The timer reset is bounded by
+ * timeout timer (the tool is alive): to DISPATCH_TIMEOUT_MS, or to the report's
+ * `stepTimeoutMs` plus STEP_TIMEOUT_MARGIN_MS when that is longer. The timer reset is bounded by
  * MAX_DISPATCH_TIMEOUT_MS — if the dispatch has been running longer than the
  * absolute maximum, it is rejected immediately regardless of progress.
  */
@@ -827,11 +829,16 @@ const handleToolProgress = (state: ServerState, params: Record<string, unknown> 
     return;
   }
 
-  const nextTimeout = Math.min(DISPATCH_TIMEOUT_MS, remainingMax);
+  const stepTimeoutMs = params.stepTimeoutMs;
+  const declaredWaitMs =
+    typeof stepTimeoutMs === 'number' && Number.isFinite(stepTimeoutMs) && stepTimeoutMs > 0
+      ? stepTimeoutMs + STEP_TIMEOUT_MARGIN_MS
+      : 0;
+  const nextTimeout = Math.min(Math.max(DISPATCH_TIMEOUT_MS, declaredWaitMs), remainingMax);
   pending.timerId = setTimeout(() => {
     if (state.pendingDispatches.has(dispatchId)) {
       state.pendingDispatches.delete(dispatchId);
-      pending.reject(new Error(`Dispatch ${pending.label} timed out after ${DISPATCH_TIMEOUT_MS}ms`));
+      pending.reject(new Error(`Dispatch ${pending.label} timed out after ${nextTimeout}ms`));
     }
   }, nextTimeout);
 };

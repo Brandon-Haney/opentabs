@@ -24,7 +24,13 @@ import {
 import { clearAllLogs, getLogs } from './log-buffer.js';
 import { searchNpmPlugins } from './plugin-management.js';
 import type { ExtensionConnection, PendingConfirmation, PendingDispatch, RegisteredPlugin } from './state.js';
-import { createState, DISPATCH_TIMEOUT_MS, getMergedTabMapping, MAX_DISPATCH_TIMEOUT_MS } from './state.js';
+import {
+  createState,
+  DISPATCH_TIMEOUT_MS,
+  getMergedTabMapping,
+  MAX_DISPATCH_TIMEOUT_MS,
+  STEP_TIMEOUT_MARGIN_MS,
+} from './state.js';
 
 vi.mock('./plugin-management.js', () => ({
   searchNpmPlugins: vi.fn().mockResolvedValue([]),
@@ -244,6 +250,47 @@ describe('handleToolProgress', () => {
     expect(state.pendingDispatches.has('dispatch-3')).toBe(false);
     expect(rejected).toBeDefined();
     expect(rejected?.message).toContain('timed out');
+  });
+
+  test('waits out a declared step timeout, plus a margin, before timing out', () => {
+    const state = createState();
+    let rejected: Error | undefined;
+    const pending: PendingDispatch = {
+      resolve: () => {},
+      reject: err => {
+        rejected = err;
+      },
+      label: 'test/upload',
+      startTs: Date.now(),
+      timerId: setTimeout(() => {}, DISPATCH_TIMEOUT_MS),
+    };
+    state.pendingDispatches.set('dispatch-step', pending);
+
+    handleToolProgress(state, { dispatchId: 'dispatch-step', progress: 0, total: 2, stepTimeoutMs: 95_000 });
+
+    vi.advanceTimersByTime(95_000 + STEP_TIMEOUT_MARGIN_MS - 1);
+    expect(state.pendingDispatches.has('dispatch-step')).toBe(true);
+
+    vi.advanceTimersByTime(1);
+    expect(state.pendingDispatches.has('dispatch-step')).toBe(false);
+    expect(rejected?.message).toBe(`Dispatch test/upload timed out after ${95_000 + STEP_TIMEOUT_MARGIN_MS}ms`);
+  });
+
+  test('ignores a declared step timeout that is not a positive number', () => {
+    const state = createState();
+    const pending: PendingDispatch = {
+      resolve: () => {},
+      reject: () => {},
+      label: 'test/tool',
+      startTs: Date.now(),
+      timerId: setTimeout(() => {}, DISPATCH_TIMEOUT_MS),
+    };
+    state.pendingDispatches.set('dispatch-bad-step', pending);
+
+    handleToolProgress(state, { dispatchId: 'dispatch-bad-step', progress: 0, total: 1, stepTimeoutMs: '90000' });
+
+    vi.advanceTimersByTime(DISPATCH_TIMEOUT_MS);
+    expect(state.pendingDispatches.has('dispatch-bad-step')).toBe(false);
   });
 
   test('rejects immediately when elapsed exceeds MAX_DISPATCH_TIMEOUT_MS', () => {

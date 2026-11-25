@@ -354,13 +354,17 @@ const handleToolBridgeCall: MessageHandler = (message, sendResponse, sender) => 
 
 /**
  * Handle tool:progress — forward tool progress notifications to the MCP server.
- * Validates dispatchId/progress/total at runtime because this message originates
- * from content scripts which can send arbitrary data.
+ * Validates dispatchId/progress/total/stepTimeoutMs at runtime because this
+ * message originates from content scripts which can send arbitrary data.
  */
 const handleToolProgress: MessageHandler = (message, sendResponse) => {
   const dispatchId = message.dispatchId;
   const progress = message.progress;
   const total = message.total;
+  const stepTimeoutMs =
+    typeof message.stepTimeoutMs === 'number' && Number.isFinite(message.stepTimeoutMs) && message.stepTimeoutMs > 0
+      ? message.stepTimeoutMs
+      : undefined;
   if (wsConnected && typeof dispatchId === 'string' && typeof progress === 'number' && typeof total === 'number') {
     sendToServer({
       jsonrpc: '2.0',
@@ -370,11 +374,12 @@ const handleToolProgress: MessageHandler = (message, sendResponse) => {
         progress,
         total,
         message: typeof message.message === 'string' ? message.message : undefined,
+        stepTimeoutMs,
       },
     });
   }
   if (typeof dispatchId === 'string') {
-    notifyDispatchProgress(dispatchId);
+    notifyDispatchProgress(dispatchId, stepTimeoutMs);
   }
   sendResponse({ ok: true });
 };

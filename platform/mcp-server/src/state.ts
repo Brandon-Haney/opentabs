@@ -56,6 +56,14 @@ export const DISPATCH_TIMEOUT_MS = 30_000;
 /** Absolute upper bound for a single dispatch, even with continuous progress (5 minutes) */
 export const MAX_DISPATCH_TIMEOUT_MS = 300_000;
 
+/**
+ * How much longer than a progress report's declared `stepTimeoutMs` the server
+ * waits. The extension waits exactly the declared time and then answers with
+ * its own timeout, so the server, waiting a little longer, always hears it.
+ * Matches the gap between DISPATCH_TIMEOUT_MS and the extension's 25s default.
+ */
+export const STEP_TIMEOUT_MARGIN_MS = 5_000;
+
 /** Active file watcher entry for a single plugin directory */
 export interface FileWatcherEntry {
   pluginDir: string;

@@ -15,6 +15,13 @@ import { type PodsOpenEditorParams, runPodsOpenEditor } from './browser-commands
 import { MAX_INPUT_SIZE, MAX_SCRIPT_TIMEOUT_MS, SCRIPT_TIMEOUT_MS } from './constants.js';
 import type { DispatchErrorData, DispatchResult } from './dispatch-helpers.js';
 import { dispatchToTargetedTab, dispatchWithTabFallback, resolvePlugin } from './dispatch-helpers.js';
+import {
+  abortDispatchInPage,
+  documentTimeOrigin,
+  nextReportTimeoutMs,
+  PAGE_LEFT_MESSAGE,
+  scriptTimeoutMessage,
+} from './dispatch-timeout.js';
 import type { PluginMeta } from './extension-messages.js';
 import { JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS } from './json-rpc-errors.js';
 import { sendToServer } from './messaging.js';
@@ -24,17 +31,18 @@ import { wakeTabIfAsleep } from './tab-wake.js';
 /**
  * Per-dispatch progress callbacks — keyed by dispatchId, called by background.ts
  * when a tool:progress message arrives. Each callback resets the extension-side
- * script timeout for the corresponding dispatch.
+ * script timeout for the corresponding dispatch, to the step timeout the report
+ * declared when it declared one.
  */
-const progressCallbacks = new Map<string, () => void>();
+const progressCallbacks = new Map<string, (stepTimeoutMs: unknown) => void>();
 
 /**
  * Notify the extension-side dispatch that a progress event arrived.
  * Called from the background message handler (tool:progress case).
  */
-const notifyDispatchProgress = (dispatchId: string): void => {
+const notifyDispatchProgress = (dispatchId: string, stepTimeoutMs?: unknown): void => {
   const cb = progressCallbacks.get(dispatchId);
-  if (cb) cb();
+  if (cb) cb(stepTimeoutMs);
 };
 
 /** Report progress for a dispatch from the extension itself, before the tool runs. */
@@ -79,15 +87,19 @@ const injectToolInvocationLog = async (
 /**
  * Inject an ISOLATED world content script that listens for opentabs:progress
  * CustomEvents from the MAIN world and relays them to the background service
- * worker via chrome.runtime.sendMessage. Returns after the listener is installed.
+ * worker via chrome.runtime.sendMessage. Resolves, once the listener is
+ * installed, with the time origin of the document it was installed in (null
+ * when the tab cannot be scripted): a reload or navigation replaces the
+ * document and its time origin, which is how executeToolOnTab tells that the
+ * page went away under a tool.
  *
  * CustomEvents fired in MAIN world are visible in ISOLATED world because they
  * share the same DOM — this is the correct, CSP-safe pattern for cross-world
  * communication in Chrome extensions.
  */
-const injectProgressListener = async (tabId: number, dispatchId: string): Promise<void> => {
+const injectProgressListener = async (tabId: number, dispatchId: string): Promise<number | null> => {
   try {
-    await chrome.scripting.executeScript({
+    const [first] = await chrome.scripting.executeScript({
       target: { tabId },
       world: 'ISOLATED',
       func: (dId: string) => {
@@ -119,6 +131,7 @@ const injectProgressListener = async (tabId: number, dispatchId: string): Promis
             progress: number;
             total: number;
             message?: string;
+            stepTimeoutMs?: number;
           } | null;
           if (!detail) return;
           void chrome.runtime.sendMessage({
@@ -127,6 +140,7 @@ const injectProgressListener = async (tabId: number, dispatchId: string): Promis
             progress: detail.progress,
             total: detail.total,
             message: detail.message,
+            stepTimeoutMs: detail.stepTimeoutMs,
           });
         };
         document.addEventListener(eventName, handler);
@@ -139,11 +153,14 @@ const injectProgressListener = async (tabId: number, dispatchId: string): Promis
           document.removeEventListener(bridgeEventName, bridgeHandler);
           doc[cleanupKey] = undefined;
         };
+        return performance.timeOrigin;
       },
       args: [dispatchId],
     });
+    return typeof first?.result === 'number' ? first.result : null;
   } catch {
     // Tab may not be injectable — progress is best-effort
+    return null;
   }
 };
 
@@ -173,12 +190,18 @@ const removeProgressListener = (tabId: number, dispatchId: string): void => {
  * adapter script, or throws if the tab is inaccessible (e.g., closed).
  *
  * The extension-side timeout starts at SCRIPT_TIMEOUT_MS (25s). When the tool
- * reports progress, the timeout is reset via the progressCallbacks registry.
- * The absolute upper bound is MAX_SCRIPT_TIMEOUT_MS (295s).
+ * reports progress, the timeout is reset via the progressCallbacks registry, to
+ * the report's `stepTimeoutMs` when it declares a longer one. The absolute upper
+ * bound is MAX_SCRIPT_TIMEOUT_MS (295s). When the extension stops waiting, it
+ * aborts the handler's `context.signal`, so a handler still running in the page
+ * does not finish an irreversible step after the caller was told it failed.
  *
  * @param dispatchId - Correlation ID for progress reporting. The injected MAIN
  *   world function creates a ToolHandlerContext with a reportProgress callback
  *   that fires CustomEvents keyed by this ID.
+ * @param startTimeOrigin - Time origin of the document the tool starts in (from
+ *   injectProgressListener), or null when unknown; an empty result from a page
+ *   whose time origin has since changed is reported as the page having left.
  */
 const executeToolOnTab = async (
   tabId: number,
@@ -187,6 +210,7 @@ const executeToolOnTab = async (
   input: Record<string, unknown>,
   dispatchId: string,
   localFiles: Record<string, LocalFile>,
+  startTimeOrigin: number | null,
 ): Promise<DispatchResult> => {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const startTs = Date.now();
@@ -211,7 +235,15 @@ const executeToolOnTab = async (
                   name: string;
                   handle(
                     params: unknown,
-                    context?: { reportProgress(opts: { progress: number; total: number; message?: string }): void },
+                    context?: {
+                      reportProgress(opts: {
+                        progress?: number;
+                        total?: number;
+                        message?: string;
+                        stepTimeoutMs?: number;
+                      }): void;
+                      signal?: AbortSignal;
+                    },
                   ): Promise<unknown>;
                 }>;
               }
@@ -265,6 +297,17 @@ const executeToolOnTab = async (
       // Files the handler hands back through saveFile, keyed by the caller's path.
       const savedFiles: Record<string, string> = {};
 
+      // The extension fires this event when it stops waiting for the call, so a
+      // handler still running can stop before an irreversible step. A page script
+      // could fire it too, which only cancels the call.
+      const abortController = new AbortController();
+      const abortEventName = `opentabs:abort:${dId}`;
+      const onAbort = (e: Event) => {
+        const reason = (e as CustomEvent).detail;
+        abortController.abort(new Error(typeof reason === 'string' ? reason : 'The call was cancelled.'));
+      };
+      document.addEventListener(abortEventName, onAbort, { once: true });
+
       // Create ToolHandlerContext with reportProgress that fires a CustomEvent
       // on the document. The ISOLATED world content script listens for this event
       // and relays it to the background service worker. Missing progress/total
@@ -290,7 +333,7 @@ const executeToolOnTab = async (
             document.dispatchEvent(new CustomEvent(`opentabs:bridge:${dId}`, { detail: { callId, directive } }));
           });
         },
-        reportProgress(opts: { progress?: number; total?: number; message?: string }) {
+        reportProgress(opts: { progress?: number; total?: number; message?: string; stepTimeoutMs?: number }) {
           try {
             document.dispatchEvent(
               new CustomEvent(`opentabs:progress:${dId}`, {
@@ -299,6 +342,7 @@ const executeToolOnTab = async (
                   progress: opts.progress ?? 0,
                   total: opts.total ?? 0,
                   message: opts.message,
+                  stepTimeoutMs: opts.stepTimeoutMs,
                 },
               }),
             );
@@ -306,6 +350,8 @@ const executeToolOnTab = async (
             // Fire-and-forget — progress reporting errors must not affect tool execution
           }
         },
+        /** Aborted when the extension stops waiting for this call (see abortDispatchInPage). */
+        signal: abortController.signal,
         /** The local file the MCP server read for this dispatch from `path`. */
         localFile(path: string): LocalFile {
           const file = Object.hasOwn(tLocalFiles, path) ? tLocalFiles[path] : undefined;
@@ -370,38 +416,46 @@ const executeToolOnTab = async (
           message: caughtError.message ?? 'Tool execution failed',
           data,
         };
+      } finally {
+        document.removeEventListener(abortEventName, onAbort);
       }
     },
     args: [pluginName, toolName, input, dispatchId, localFiles],
   });
 
+  // Set once the extension stops waiting, so the tool still running in the page is told to stop.
+  let stopReason: string | undefined;
   let timeoutReject: ((err: Error) => void) | undefined;
+  const stopWaiting = (message: string) => {
+    stopReason = message;
+    timeoutReject?.(new Error(message));
+  };
+  const armTimeout = (waitMs: number) => {
+    timeoutId = setTimeout(() => stopWaiting(scriptTimeoutMessage(waitMs)), waitMs);
+  };
   const timeoutPromise = new Promise<never>((_resolve, reject) => {
     timeoutReject = reject;
-    timeoutId = setTimeout(() => {
-      reject(new Error(`Script execution timed out after ${SCRIPT_TIMEOUT_MS}ms`));
-    }, SCRIPT_TIMEOUT_MS);
   });
+  armTimeout(SCRIPT_TIMEOUT_MS);
 
   // Register a progress callback that resets the extension-side timeout.
   // Called by background.ts when a tool:progress message arrives.
-  progressCallbacks.set(dispatchId, () => {
+  progressCallbacks.set(dispatchId, stepTimeoutMs => {
     clearTimeout(timeoutId);
-    const elapsed = Date.now() - startTs;
-    const remainingMax = MAX_SCRIPT_TIMEOUT_MS - elapsed;
-    if (remainingMax <= 0) {
-      timeoutReject?.(new Error(`Script execution exceeded absolute max timeout of ${MAX_SCRIPT_TIMEOUT_MS}ms`));
+    const waitMs = nextReportTimeoutMs(stepTimeoutMs, Date.now() - startTs);
+    if (waitMs <= 0) {
+      stopWaiting(`Script execution exceeded absolute max timeout of ${MAX_SCRIPT_TIMEOUT_MS}ms`);
       return;
     }
-    const nextTimeout = Math.min(SCRIPT_TIMEOUT_MS, remainingMax);
-    timeoutId = setTimeout(() => {
-      timeoutReject?.(new Error(`Script execution timed out after ${SCRIPT_TIMEOUT_MS}ms`));
-    }, nextTimeout);
+    armTimeout(waitMs);
   });
 
   let results: Awaited<typeof scriptPromise>;
   try {
     results = await Promise.race([scriptPromise, timeoutPromise]);
+  } catch (err) {
+    if (stopReason !== undefined) await abortDispatchInPage(tabId, dispatchId, stopReason);
+    throw err;
   } finally {
     clearTimeout(timeoutId);
     progressCallbacks.delete(dispatchId);
@@ -411,7 +465,17 @@ const executeToolOnTab = async (
   const result = firstResult?.result as DispatchResult | undefined;
 
   if (!result || typeof result !== 'object' || !('type' in result)) {
-    return { type: 'error', code: JSONRPC_INTERNAL_ERROR, message: 'No result from tool execution' };
+    // A reload or navigation replaces the document the tool ran in, which
+    // leaves executeScript with no result; a new time origin shows it happened.
+    const pageLeft = startTimeOrigin !== null && (await documentTimeOrigin(tabId)) !== startTimeOrigin;
+    return pageLeft
+      ? {
+          type: 'error',
+          code: JSONRPC_INTERNAL_ERROR,
+          message: PAGE_LEFT_MESSAGE,
+          data: { code: 'PAGE_LEFT', category: 'internal', retryable: false },
+        }
+      : { type: 'error', code: JSONRPC_INTERNAL_ERROR, message: 'No result from tool execution' };
   }
 
   return result;
@@ -1089,9 +1153,9 @@ const handleToolDispatch = async (params: Record<string, unknown>, id: string | 
     if (woke) sendDispatchProgress(dispatchId, `Tab ${tid} is awake; running ${toolName}`);
 
     await injectToolInvocationLog(tid, pluginName, toolName, link);
-    await injectProgressListener(tid, dispatchId);
+    const startTimeOrigin = await injectProgressListener(tid, dispatchId);
     try {
-      const result = await executeToolOnTab(tid, pluginName, toolName, input, dispatchId, localFiles);
+      const result = await executeToolOnTab(tid, pluginName, toolName, input, dispatchId, localFiles, startTimeOrigin);
       // A tool may return a directive to drive an in-frame operation on this same
       // tab; resolve it here where the tab id is known. The two resolvers are
       // mutually exclusive — each is a no-op unless its own marker is present — so

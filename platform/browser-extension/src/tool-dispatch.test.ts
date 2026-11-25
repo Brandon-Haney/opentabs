@@ -65,10 +65,10 @@ const getPluginLink = (plugin: PluginMeta): string => {
 };
 
 /** Inline replica of tool-dispatch.ts notifyDispatchProgress for mock-immune testing */
-const progressCallbacks = new Map<string, () => void>();
-const notifyDispatchProgress = (dispatchId: string): void => {
+const progressCallbacks = new Map<string, (stepTimeoutMs: unknown) => void>();
+const notifyDispatchProgress = (dispatchId: string, stepTimeoutMs?: unknown): void => {
   const cb = progressCallbacks.get(dispatchId);
-  if (cb) cb();
+  if (cb) cb(stepTimeoutMs);
 };
 
 const {
@@ -115,6 +115,13 @@ describe('notifyDispatchProgress', () => {
     progressCallbacks.set('dispatch-1', cb);
     notifyDispatchProgress('dispatch-1');
     expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  test('passes the step timeout the report declared to the callback', () => {
+    const cb = vi.fn();
+    progressCallbacks.set('dispatch-1', cb);
+    notifyDispatchProgress('dispatch-1', 95_000);
+    expect(cb).toHaveBeenCalledWith(95_000);
   });
 
   test('does not throw when called with an unknown dispatchId', () => {
@@ -821,26 +828,70 @@ describe('executeToolOnTab MAIN-world error serialization', () => {
     return mainToolCall?.[0].func as ToolFunc | undefined;
   };
 
-  /** Run the captured func against a frozen adapter whose tool runs `handle`. */
+  /**
+   * Run the captured func against a frozen adapter whose tool runs `handle`.
+   * The page's `document` is an EventTarget, which is all the func's event
+   * relays use; it is passed to `handle` so a test can fire page events.
+   */
   const runWithHandler = async (
     func: ToolFunc,
-    handle: (params: unknown, context: { saveFile(path: string, contentBase64: string): void }) => Promise<unknown>,
+    handle: (
+      params: unknown,
+      context: { saveFile(path: string, contentBase64: string): void; signal?: AbortSignal },
+      page: EventTarget,
+    ) => Promise<unknown>,
   ): Promise<Record<string, unknown>> => {
+    const page = new EventTarget();
     const adapter = Object.freeze({
       isReady: () => Promise.resolve(true),
-      tools: [{ name: 'do-thing', handle }],
+      tools: [
+        {
+          name: 'do-thing',
+          handle: (params: unknown, context: { saveFile(path: string, contentBase64: string): void }) =>
+            handle(params, context, page),
+        },
+      ],
     });
-    (globalThis as Record<string, unknown>).__openTabs = { adapters: { 'test-plugin': adapter } };
+    const globals = globalThis as Record<string, unknown>;
+    globals.__openTabs = { adapters: { 'test-plugin': adapter } };
+    globals.document = page;
     try {
       return (await func('test-plugin', 'do-thing', {}, 'dispatch-1', {})) as Record<string, unknown>;
     } finally {
-      delete (globalThis as Record<string, unknown>).__openTabs;
+      delete globals.__openTabs;
+      delete globals.document;
     }
   };
 
   /** Run the captured func against a frozen adapter whose tool throws `thrown`. */
   const runWithThrown = (func: ToolFunc, thrown: unknown): Promise<Record<string, unknown>> =>
     runWithHandler(func, () => Promise.reject(thrown));
+
+  test('aborts the handler’s signal when the extension stops waiting for the call', async () => {
+    const func = await captureToolFunc();
+    if (!func) return;
+
+    const result = await runWithHandler(func, (_params, context, page) => {
+      expect(context.signal?.aborted).toBe(false);
+      page.dispatchEvent(new CustomEvent('opentabs:abort:dispatch-1', { detail: 'Script execution timed out' }));
+      expect(context.signal?.aborted).toBe(true);
+      expect((context.signal?.reason as Error).message).toBe('Script execution timed out');
+      return Promise.resolve({ ok: true });
+    });
+
+    expect(result).toEqual({ type: 'success', output: { ok: true } });
+  });
+
+  test('ignores an abort event meant for another call', async () => {
+    const func = await captureToolFunc();
+    if (!func) return;
+
+    await runWithHandler(func, (_params, context, page) => {
+      page.dispatchEvent(new CustomEvent('opentabs:abort:dispatch-2', { detail: 'other call' }));
+      expect(context.signal?.aborted).toBe(false);
+      return Promise.resolve({});
+    });
+  });
 
   test('returns the files a handler saved beside its output', async () => {
     const func = await captureToolFunc();

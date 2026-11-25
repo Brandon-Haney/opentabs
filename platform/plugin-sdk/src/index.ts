@@ -39,12 +39,29 @@ export interface ProgressOptions {
   total?: number;
   /** Optional human-readable message describing the current step. */
   message?: string;
+  /**
+   * The longest the step this report starts may run, in milliseconds. The
+   * platform ends a tool that reports nothing for 25 seconds; a report that
+   * sets this waits that long instead, up to the platform's 295-second cap per
+   * call. Set it to the step's own timeout and report once, rather than
+   * repeating a report on a timer: Chrome runs a background tab's timers as
+   * rarely as once a minute, so a repeated report can arrive too late.
+   */
+  stepTimeoutMs?: number;
 }
 
 /** Context object injected into tool handlers at runtime by the adapter. */
 export interface ToolHandlerContext {
   /** Report incremental progress during a long-running operation. Fire-and-forget. */
   reportProgress(opts: ProgressOptions): void;
+  /**
+   * Aborted when the platform stops waiting for this call, because it timed out
+   * and the caller was told so. A handler about to take an irreversible step
+   * (sending a message, posting a record) calls `signal?.throwIfAborted()`
+   * first, so a call reported as failed cannot complete afterwards. Present
+   * only when the platform running the tool supports it.
+   */
+  signal?: AbortSignal;
   /**
    * Run a frame-bridge call on this tab and resolve with the engine's result,
    * for a handler that has to act on what the app returned — read a value and

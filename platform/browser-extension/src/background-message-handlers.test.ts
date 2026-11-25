@@ -587,14 +587,14 @@ describe('handleToolProgress', () => {
 
     handleToolProgress({ dispatchId: 'dispatch-abc', progress: 1, total: 10 }, () => {});
 
-    expect(mockNotifyDispatchProgress).toHaveBeenCalledWith('dispatch-abc');
+    expect(mockNotifyDispatchProgress).toHaveBeenCalledWith('dispatch-abc', undefined);
   });
 
   test('calls notifyDispatchProgress even when wsConnected is false', () => {
     // wsConnected is false from beforeEach
     handleToolProgress({ dispatchId: 'dispatch-xyz', progress: 0, total: 5 }, () => {});
 
-    expect(mockNotifyDispatchProgress).toHaveBeenCalledWith('dispatch-xyz');
+    expect(mockNotifyDispatchProgress).toHaveBeenCalledWith('dispatch-xyz', undefined);
   });
 
   test('does NOT call notifyDispatchProgress when dispatchId is not a string', () => {
@@ -632,6 +632,26 @@ describe('handleToolProgress', () => {
         message: 'Processing...',
       },
     });
+  });
+
+  test('passes a declared step timeout to the dispatch and the server', () => {
+    handleWsState({ connected: true }, () => {});
+    vi.clearAllMocks();
+
+    handleToolProgress({ dispatchId: 'abc', progress: 0, total: 2, stepTimeoutMs: 125_000 }, () => {});
+
+    expect(mockNotifyDispatchProgress).toHaveBeenCalledWith('abc', 125_000);
+    expect(mockSendToServer).toHaveBeenCalledWith({
+      jsonrpc: '2.0',
+      method: 'tool.progress',
+      params: { dispatchId: 'abc', progress: 0, total: 2, message: undefined, stepTimeoutMs: 125_000 },
+    });
+  });
+
+  test('drops a step timeout that is not a positive number', () => {
+    handleToolProgress({ dispatchId: 'abc', progress: 0, total: 2, stepTimeoutMs: -1 }, () => {});
+
+    expect(mockNotifyDispatchProgress).toHaveBeenCalledWith('abc', undefined);
   });
 
   test('does NOT send to server when wsConnected is false', () => {

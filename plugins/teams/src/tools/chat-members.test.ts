@@ -13,6 +13,9 @@ vi.mock('../teams-api.js', () => ({
   getDirectoryUsers: vi.fn(),
   getGraphUserId: vi.fn(),
   getSkypeIdentity: vi.fn(),
+  GRAPH_TOKEN_WAIT_MS: 90_000,
+  expiredGraphTokenError: () => new Error('Graph token expired; reload the Teams tab'),
+  graphTokenMayArrive: vi.fn(),
   hasGraphToken: vi.fn(),
   searchDirectory: vi.fn(),
   threadApi: vi.fn(),
@@ -277,11 +280,20 @@ describe('find_people', () => {
 
   test('waits for the Graph token Teams renews after a reload', async () => {
     api.hasGraphToken.mockReturnValue(false);
+    api.graphTokenMayArrive.mockReturnValue(true);
     api.waitForGraphToken.mockResolvedValue();
     api.searchDirectory.mockResolvedValue([]);
 
     await findPeople.handle({ query: 'Gary' }, undefined);
 
     expect(api.waitForGraphToken).toHaveBeenCalled();
+  });
+
+  test('fails at once on an older page with no Graph token, rather than waiting for one that will not come', async () => {
+    api.hasGraphToken.mockReturnValue(false);
+    api.graphTokenMayArrive.mockReturnValue(false);
+
+    await expect(findPeople.handle({ query: 'Gary' }, undefined)).rejects.toThrow(/reload the Teams tab/);
+    expect(api.waitForGraphToken).not.toHaveBeenCalled();
   });
 });

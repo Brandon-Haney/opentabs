@@ -9,6 +9,8 @@ import {
   createChatFileLink,
   type DirectoryUser,
   findDirectoryUsersByEmail,
+  GRAPH_SHARE_TIMEOUT_MS,
+  GRAPH_UPLOAD_TIMEOUT_MS,
   getDirectoryUsers,
   getDriveWebUrl,
   getGraphUserId,
@@ -92,13 +94,22 @@ const conversationPeople = async (conversationId: string): Promise<{ people: Dir
   };
 };
 
+/** A file uploaded to the user's OneDrive for a message. */
+export interface UploadedChatFile {
+  name: string;
+  url: string;
+}
+
 /**
  * Build the message. Mentions resolve before any file is uploaded, so a name
  * that matches no one fails the send without leaving files behind in OneDrive.
+ * `onFileUploaded` hears of each file as soon as it is in OneDrive, so a send
+ * that fails afterwards can say which files it left there.
  */
 export const composeMessage = async (
   message: OutgoingMessage,
   context: ToolHandlerContext | undefined,
+  onFileUploaded?: (file: UploadedChatFile) => void,
 ): Promise<ComposedMessage> => {
   const mentionTargets = findMentions(message.text).map(mention => mention.target);
   if (mentionTargets.length === 0 && message.files.length === 0) {
@@ -144,8 +155,11 @@ export const composeMessage = async (
       const item = await runReportedStep(
         context,
         { progress: index * 2, total, message: `Uploading ${file.name}` },
+        GRAPH_UPLOAD_TIMEOUT_MS,
         () => uploadChatFile(file.name, base64ToBytes(file.contentBase64), file.contentType),
       );
+      const url = chatFileUrl(driveWebUrl, item.name);
+      onFileUploaded?.({ name: item.name, url });
       let link: ChatFileLink | null = null;
       if (recipients.length > 0) {
         link = await runReportedStep(
@@ -155,11 +169,12 @@ export const composeMessage = async (
             total,
             message: `Sharing ${item.name} with ${recipients.length} ${recipients.length === 1 ? 'person' : 'people'}`,
           },
+          GRAPH_SHARE_TIMEOUT_MS,
           () => createChatFileLink(item.id, recipients, message.fileAccess),
         );
       }
       fileEntries.push(buildFileEntry(item, driveWebUrl, link));
-      files.push({ name: item.name, url: chatFileUrl(driveWebUrl, item.name), shared_with: recipients.length });
+      files.push({ name: item.name, url, shared_with: recipients.length });
     }
   }
 

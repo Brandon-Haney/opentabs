@@ -8,12 +8,20 @@ const api = vi.hoisted(() => ({
   getDirectoryUsers: vi.fn<(ids: string[]) => Promise<DirectoryUser[]>>(),
   getDriveWebUrl: vi.fn<() => Promise<string>>(),
   getGraphUserId: vi.fn<() => string>(),
+  graphTokenMayArrive: vi.fn<() => boolean>(),
   hasGraphToken: vi.fn<() => boolean>(),
   threadApi: vi.fn<(threadId: string, subpath: string) => Promise<unknown>>(),
   uploadChatFile: vi.fn<(name: string, bytes: Uint8Array, contentType: string) => Promise<UploadedDriveItem>>(),
   waitForGraphToken: vi.fn<() => Promise<void>>(),
 }));
-vi.mock('./teams-api.js', () => ({ ...api, CHAT_FILES_FOLDER: 'Microsoft Teams Chat Files' }));
+vi.mock('./teams-api.js', () => ({
+  ...api,
+  CHAT_FILES_FOLDER: 'Microsoft Teams Chat Files',
+  GRAPH_SHARE_TIMEOUT_MS: 180_000,
+  GRAPH_TOKEN_WAIT_MS: 90_000,
+  GRAPH_UPLOAD_TIMEOUT_MS: 120_000,
+  expiredGraphTokenError: () => new Error('Graph token expired; reload the Teams tab'),
+}));
 
 const { composeMessage } = await import('./compose-message.js');
 
@@ -48,6 +56,7 @@ beforeEach(() => {
   for (const mock of Object.values(api)) mock.mockReset();
   api.getGraphUserId.mockReturnValue('me');
   api.hasGraphToken.mockReturnValue(true);
+  api.graphTokenMayArrive.mockReturnValue(true);
   api.getDirectoryUsers.mockImplementation(async ids => [ME, SANDIP].filter(u => ids.includes(u.id)));
   api.findDirectoryUsersByEmail.mockImplementation(async emails =>
     [ME, SANDIP].filter(u => emails.includes(u.mail ?? '')),
@@ -132,35 +141,35 @@ describe('composeMessage', () => {
     expect(composed.mentions[0]?.display_name).toBe('Brandon Haney');
   });
 
-  test('keeps reporting progress while sharing with a large chat outlasts the no-progress cutoff', async () => {
-    vi.useFakeTimers();
-    try {
-      api.threadApi.mockResolvedValue(chatThread());
-      let finishSharing: (link: ChatFileLink) => void = () => {};
-      api.createChatFileLink.mockReturnValue(new Promise(resolve => (finishSharing = resolve)));
-      const reportProgress = vi.fn();
+  test('reports each upload and share once, with the longest that step may take', async () => {
+    api.threadApi.mockResolvedValue(chatThread());
+    const reportProgress = vi.fn();
 
-      const composing = composeMessage(
+    await composeMessage(
+      { conversationId: '19:chat', text: '', files: ['C:\\a.csv'], fileAccess: 'view' },
+      contextWithFiles(reportProgress),
+    );
+
+    // Each bound is the step's own timeout plus a margin, so the step's error arrives first.
+    expect(reportProgress.mock.calls).toEqual([
+      [{ progress: 0, total: 2, message: 'Uploading a.csv', stepTimeoutMs: 125_000 }],
+      [{ progress: 1, total: 2, message: 'Sharing a.csv with 1 person', stepTimeoutMs: 185_000 }],
+    ]);
+  });
+
+  test('names each file as soon as it is uploaded, even when sharing it then fails', async () => {
+    api.threadApi.mockResolvedValue(chatThread());
+    api.createChatFileLink.mockRejectedValue(new Error('sharing failed'));
+    const uploaded = vi.fn();
+
+    await expect(
+      composeMessage(
         { conversationId: '19:chat', text: '', files: ['C:\\a.csv'], fileAccess: 'view' },
-        contextWithFiles(reportProgress),
-      );
-      await vi.waitFor(() => expect(api.createChatFileLink).toHaveBeenCalled());
-      const sharing = { progress: 1, total: 2, message: 'Sharing a.csv with 1 person' };
-      expect(reportProgress).toHaveBeenLastCalledWith(sharing);
-
-      reportProgress.mockClear();
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(reportProgress).toHaveBeenCalledTimes(3);
-      expect(reportProgress).toHaveBeenLastCalledWith(sharing);
-
-      finishSharing({ shareUrl: 'https://share/a', shareId: 'perm-1' });
-      await composing;
-      reportProgress.mockClear();
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(reportProgress).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+        contextWithFiles(),
+        uploaded,
+      ),
+    ).rejects.toThrow('sharing failed');
+    expect(uploaded).toHaveBeenCalledWith({ name: 'a.csv', url: `${DRIVE}/Microsoft%20Teams%20Chat%20Files/a.csv` });
   });
 
   test('waits for Teams to mint its Graph token before looking anyone up', async () => {
@@ -175,10 +184,27 @@ describe('composeMessage', () => {
     );
 
     expect(api.waitForGraphToken).toHaveBeenCalled();
-    expect(reportProgress).toHaveBeenCalledWith({ message: 'Waiting for Teams to renew its Microsoft Graph sign-in' });
+    expect(reportProgress).toHaveBeenCalledWith({
+      message: 'Waiting for Teams to renew its Microsoft Graph sign-in',
+      stepTimeoutMs: 95_000,
+    });
     expect(api.waitForGraphToken.mock.invocationCallOrder[0]).toBeLessThan(
       api.getDirectoryUsers.mock.invocationCallOrder[0] ?? 0,
     );
+  });
+
+  test('fails at once when an older page has no Graph token, since none will arrive before a reload', async () => {
+    api.hasGraphToken.mockReturnValue(false);
+    api.graphTokenMayArrive.mockReturnValue(false);
+
+    await expect(
+      composeMessage(
+        { conversationId: '19:chat', text: 'see attached', files: ['C:\\a.csv'], fileAccess: 'view' },
+        contextWithFiles(),
+      ),
+    ).rejects.toThrow(/reload the Teams tab/);
+    expect(api.waitForGraphToken).not.toHaveBeenCalled();
+    expect(api.uploadChatFile).not.toHaveBeenCalled();
   });
 
   test('does not wait when the Graph token is already captured', async () => {

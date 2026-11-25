@@ -1,37 +1,49 @@
 import type { ProgressOptions, ToolHandlerContext } from '@opentabs-dev/plugin-sdk';
-import { hasGraphToken, waitForGraphToken } from './teams-api.js';
+import {
+  expiredGraphTokenError,
+  GRAPH_TOKEN_WAIT_MS,
+  graphTokenMayArrive,
+  hasGraphToken,
+  waitForGraphToken,
+} from './teams-api.js';
 
 /**
- * How often a long step reports its progress again. The platform ends a tool
- * that reports nothing for 25 seconds, and uploading a large file, sharing it
- * with a large chat, or waiting for Teams to renew a token takes longer than that.
+ * How much longer than a step's own timeout the platform is asked to wait, so
+ * the step's own error, naming what timed out, reaches the caller first.
  */
-const PROGRESS_HEARTBEAT_MS = 10_000;
+const STEP_TIMEOUT_MARGIN_MS = 5_000;
 
-/** Run one step of a tool, reporting it when it starts and again every PROGRESS_HEARTBEAT_MS until it settles. */
+/**
+ * Run one step of a tool, reporting it once as it starts with the longest the
+ * step can take. The platform ends a tool that reports nothing for 25 seconds
+ * unless a report declares a longer step, and uploading a large file, sharing
+ * it with a large chat, or waiting for Teams to mint a token takes longer than
+ * that. One report with the step's bound replaces a report repeated on a timer,
+ * which Chrome runs as rarely as once a minute in a background tab.
+ */
 export const runReportedStep = async <T>(
   context: ToolHandlerContext | undefined,
-  progress: ProgressOptions,
+  progress: Omit<ProgressOptions, 'stepTimeoutMs'>,
+  stepTimeoutMs: number,
   step: () => Promise<T>,
 ): Promise<T> => {
-  if (!context) return step();
-  context.reportProgress(progress);
-  const heartbeat = setInterval(() => context.reportProgress(progress), PROGRESS_HEARTBEAT_MS);
-  try {
-    return await step();
-  } finally {
-    clearInterval(heartbeat);
-  }
+  context?.reportProgress({ ...progress, stepTimeoutMs: stepTimeoutMs + STEP_TIMEOUT_MARGIN_MS });
+  return step();
 };
 
 /**
  * Resolve once a Microsoft Graph token is captured. Teams mints it about a
  * minute after the page loads, so a call made right after a reload waits for
- * it, reporting progress meanwhile.
+ * it, reporting progress meanwhile. An older page that holds no live token
+ * will not get one until it reloads, so the call fails at once.
  */
 export const ensureGraphToken = async (context: ToolHandlerContext | undefined): Promise<void> => {
   if (hasGraphToken()) return;
-  await runReportedStep(context, { message: 'Waiting for Teams to renew its Microsoft Graph sign-in' }, () =>
-    waitForGraphToken(),
+  if (!graphTokenMayArrive()) throw expiredGraphTokenError();
+  await runReportedStep(
+    context,
+    { message: 'Waiting for Teams to renew its Microsoft Graph sign-in' },
+    GRAPH_TOKEN_WAIT_MS,
+    waitForGraphToken,
   );
 };

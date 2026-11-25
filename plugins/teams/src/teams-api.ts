@@ -829,7 +829,7 @@ export const substrateSearch = async <T>(body: Record<string, unknown>): Promise
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 
 /** Wall-clock timeout for one file upload, which can carry up to the platform's local-file cap. */
-const GRAPH_UPLOAD_TIMEOUT_MS = 120_000;
+export const GRAPH_UPLOAD_TIMEOUT_MS = 120_000;
 
 /**
  * Read the Microsoft Graph token captured by the pre-script: Teams' own token
@@ -854,11 +854,30 @@ const noGraphTokenError = (): ToolError =>
   );
 
 /** How long a call waits for Teams to mint a Graph token it does not hold yet. */
-const GRAPH_TOKEN_WAIT_MS = 90_000;
+export const GRAPH_TOKEN_WAIT_MS = 90_000;
 const GRAPH_TOKEN_POLL_MS = 1_000;
+
+/**
+ * How long after the page loads a missing Graph token can still arrive on its
+ * own. Teams mints it about a minute after load and then lets it expire: a
+ * page older than this that holds no live token will not get one until it
+ * reloads.
+ */
+const GRAPH_TOKEN_MINT_WINDOW_MS = 3 * 60_000;
 
 /** Whether a Graph token that has not expired is captured. */
 export const hasGraphToken = (): boolean => getGraphToken() !== null;
+
+/** Whether the page is young enough that Teams may still mint the Graph token it lacks. */
+export const graphTokenMayArrive = (): boolean => performance.now() < GRAPH_TOKEN_MINT_WINDOW_MS;
+
+/** The error for a page that lost its Graph token and will not mint another until it reloads. */
+export const expiredGraphTokenError = (): ToolError =>
+  ToolError.auth(
+    'The Teams tab’s Microsoft Graph token, which file attachments and @mentions need, has expired, and Teams ' +
+      'mints a new one only in the minute or so after its page loads. Reload the Teams tab, then try again. ' +
+      'Requires work or school Teams.',
+  );
 
 /**
  * Resolve once a Graph token that has not expired is captured. Teams does not
@@ -979,7 +998,7 @@ export const getDriveWebUrl = async (): Promise<string> =>
  * grants the link to each recipient in turn, about 16 seconds per 100 people,
  * so a large meeting chat takes half a minute or more.
  */
-const GRAPH_SHARE_TIMEOUT_MS = 180_000;
+export const GRAPH_SHARE_TIMEOUT_MS = 180_000;
 
 /** The sharing link a chat message's file entry records. */
 export interface ChatFileLink {

@@ -1,18 +1,19 @@
 import { defineTool, ToolError } from '@opentabs-dev/plugin-sdk';
 import { z } from 'zod';
-import { attachedFilePathSchema, composeMessage, fileAccessSchema } from '../compose-message.js';
+import { attachedFilePathSchema, composeMessage, fileAccessSchema, type UploadedChatFile } from '../compose-message.js';
 import { MARKDOWN_FORMATTING_HELP } from '../markdown-html.js';
 import { getReplyTarget, quotedMessagesProperty, replyQuoteHtml } from '../reply-quote.js';
+import { nothingPostedError, postFailedError } from '../send-outcome.js';
 import { chatApi } from '../teams-api.js';
 
 export const sendMessage = defineTool({
   name: 'send_message',
   displayName: 'Send Message',
   description:
-    'Send a message to a Teams chat conversation. Use the conversation ID from list_conversations or create_chat. ' +
+    'Send a message to a Teams chat (conversation ID from list_conversations or create_chat). ' +
     MARKDOWN_FORMATTING_HELP +
-    ' Write @[Name] to @mention someone so they are notified; pass `files` to attach files from this computer; ' +
-    'pass `reply_to_message_id` to quote-reply to a message.',
+    ' @[Name] mentions and notifies someone; `files` attaches files from this computer; `reply_to_message_id` ' +
+    'quote-replies. All or nothing: if it fails, never resend a part (text without files) unasked.',
   summary: 'Send a message to a chat',
   icon: 'send',
   group: 'Messages',
@@ -74,21 +75,34 @@ export const sendMessage = defineTool({
     if (text.trim().length === 0 && files.length === 0) {
       throw ToolError.validation('Pass `text`, `files`, or both.');
     }
-    // The original is fetched first, so a bad id fails the send before any file is uploaded.
-    const replyTarget =
-      params.reply_to_message_id === undefined
-        ? undefined
-        : await getReplyTarget(params.conversation_id, params.reply_to_message_id);
-    const composed = await composeMessage(
-      { conversationId: params.conversation_id, text, files, fileAccess: params.file_access ?? 'view' },
-      context,
-    );
-
-    const content = replyTarget === undefined ? composed.content : replyQuoteHtml(replyTarget) + composed.content;
-    const properties =
-      replyTarget === undefined
-        ? composed.properties
-        : { ...composed.properties, qtdMsgs: quotedMessagesProperty(replyTarget) };
+    // Everything before the post — the quoted original, mentions, uploads — must
+    // succeed, or nothing is posted. Files already uploaded are named in the error.
+    const uploaded: UploadedChatFile[] = [];
+    const prepare = async () => {
+      // The original is fetched first, so a bad id fails the send before any file is uploaded.
+      const replyTarget =
+        params.reply_to_message_id === undefined
+          ? undefined
+          : await getReplyTarget(params.conversation_id, params.reply_to_message_id);
+      const composed = await composeMessage(
+        { conversationId: params.conversation_id, text, files, fileAccess: params.file_access ?? 'view' },
+        context,
+        file => uploaded.push(file),
+      );
+      // The caller was told this call failed if the platform stopped waiting: never post after that.
+      context?.signal?.throwIfAborted();
+      return {
+        composed,
+        content: replyTarget === undefined ? composed.content : replyQuoteHtml(replyTarget) + composed.content,
+        properties:
+          replyTarget === undefined
+            ? composed.properties
+            : { ...composed.properties, qtdMsgs: quotedMessagesProperty(replyTarget) },
+      };
+    };
+    const { composed, content, properties } = await prepare().catch((error: unknown) => {
+      throw nothingPostedError(error, uploaded);
+    });
 
     const clientMsgId = Date.now().toString();
     const data = await chatApi<{ OriginalArrivalTime?: number }>(
@@ -103,7 +117,9 @@ export const sendMessage = defineTool({
           ...(Object.keys(properties).length > 0 ? { properties } : {}),
         },
       },
-    );
+    ).catch((error: unknown) => {
+      throw postFailedError(error, uploaded);
+    });
 
     return {
       message_id: String(data.OriginalArrivalTime ?? ''),

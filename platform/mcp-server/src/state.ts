@@ -414,6 +414,7 @@ export const createState = (): ServerState => ({
     writeTimer: null,
     inFlight: new Map(),
     stalled: new Map(),
+    tabs: new Map(),
   },
   sweepTimerId: null,
   versionCheckTimerId: null,

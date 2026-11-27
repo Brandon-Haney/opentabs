@@ -16,6 +16,7 @@ export const DISPATCH_METHODS = [
   'browser.openTab',
   'browser.closeTab',
   'browser.navigateTab',
+  'browser.reloadTab',
   'browser.focusTab',
   'browser.getTabInfo',
   'browser.listTabGroups',

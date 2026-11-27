@@ -355,6 +355,7 @@ vi.mock('./browser-commands/index.js', () => ({
   handleBrowserOpenTab: mockHandleBrowserOpenTab,
   handleBrowserCloseTab: mockHandleBrowserCloseTab,
   handleBrowserNavigateTab: mockHandleBrowserNavigateTab,
+  handleBrowserReloadTab: vi.fn(),
   handleBrowserFocusTab: mockHandleBrowserFocusTab,
   handleBrowserGetTabContent: mockHandleBrowserGetTabContent,
   handleBrowserGetPageHtml: mockHandleBrowserGetPageHtml,

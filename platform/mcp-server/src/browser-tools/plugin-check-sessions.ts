@@ -35,9 +35,13 @@ interface SessionReport {
   note?: string;
 }
 
-const reloadLoopNote = (plugin: RegisteredPlugin, outcome: { url: string; navigations: number }): string =>
-  `${outcome.url} kept reloading (${outcome.navigations} navigations without settling), so recovery closed the tab ` +
-  `it opened. Sign in to ${plugin.displayName} in the browser once.`;
+const reloadLoopNote = (
+  plugin: RegisteredPlugin,
+  outcome: { url: string; navigations: number; reused?: true },
+): string =>
+  `${outcome.url} kept reloading (${outcome.navigations} navigations without settling)` +
+  (outcome.reused ? '. ' : ', so recovery closed the tab it opened. ') +
+  `Sign in to ${plugin.displayName} in the browser once.`;
 
 const currentStatus = (state: ServerState, plugin: RegisteredPlugin): SessionReport => {
   const mapping = getMergedTabMapping(state).get(plugin.name);
@@ -50,7 +54,8 @@ const currentStatus = (state: ServerState, plugin: RegisteredPlugin): SessionRep
       ...base,
       status: 'needs_login',
       url: stalled.url,
-      ...(stalled.tabId !== undefined && { tabId: stalled.tabId, openedTabId: stalled.tabId }),
+      ...(stalled.tabId !== undefined && { tabId: stalled.tabId }),
+      ...(stalled.tabId !== undefined && !stalled.reused && { openedTabId: stalled.tabId }),
       note: `A recent call found ${plugin.displayName} signed out: ${stalled.reason}.`,
     };
   }
@@ -73,10 +78,10 @@ const recover = async (state: ServerState, plugin: RegisteredPlugin): Promise<Se
     case 'recovered':
       return {
         ...base,
-        tabs: before.tabs + 1,
+        tabs: before.tabs + (outcome.reused ? 0 : 1),
         status: 'recovered',
         tabId: outcome.tabId,
-        openedTabId: outcome.tabId,
+        ...(!outcome.reused && { openedTabId: outcome.tabId }),
         url: outcome.url,
       };
     case 'needs_login':
@@ -84,7 +89,8 @@ const recover = async (state: ServerState, plugin: RegisteredPlugin): Promise<Se
         ...base,
         status: 'needs_login',
         url: outcome.url,
-        ...(outcome.tabId !== undefined && { tabId: outcome.tabId, openedTabId: outcome.tabId }),
+        ...(outcome.tabId !== undefined && { tabId: outcome.tabId }),
+        ...(outcome.tabId !== undefined && !outcome.reused && { openedTabId: outcome.tabId }),
         note: `Sign in at ${outcome.url}; ${outcome.reason}.`,
       };
     case 'page_error':
@@ -92,7 +98,10 @@ const recover = async (state: ServerState, plugin: RegisteredPlugin): Promise<Se
         ...base,
         status: 'site_error',
         url: outcome.url,
-        note: `${outcome.url} answered HTTP ${outcome.status}, so recovery closed the tab it opened. Open ${plugin.displayName} in the browser once.`,
+        note:
+          `${outcome.url} answered HTTP ${outcome.status}` +
+          (outcome.reused ? '. ' : ', so recovery closed the tab it opened. ') +
+          `Open ${plugin.displayName} in the browser once.`,
       };
     case 'reload_loop':
       return { ...base, status: 'site_error', url: outcome.url, note: reloadLoopNote(plugin, outcome) };
@@ -114,9 +123,10 @@ const pluginCheckSessions = defineBrowserTool({
     'opened answered with an HTTP error or kept reloading; includes the url), or recovered. "ready" reflects the ' +
     "adapter's own check and does not prove the server session is still valid; with the sessionRecovery setting on, " +
     'a plugin tool call that meets an expired session opens the site and retries once. With recover: true, each plugin named in plugins ' +
-    'that is not ready is opened in a background tab at its homepage (or the host it was last signed in on, when that ' +
-    'is a different host) and given up to 60 seconds to load without an HTTP error, settle on one page and sign in ' +
-    'through single sign-on. openedTabId appears only on tabs session recovery opened; close those (never a ' +
+    'that is not ready is reloaded in a tab it already has (its own tab, or the one it was last in, now on a sign-in ' +
+    'page), or else opened in a background tab at its homepage (or the host it was last signed in on, when that ' +
+    'is a different host), and given up to 60 seconds to load without an HTTP error, settle on one page and sign in ' +
+    'through single sign-on. openedTabId appears only on tabs session recovery newly opened; close those (never a ' +
     "plain tabId, which may be the user's own tab) to clean up. Use it at the start of an unattended run to learn " +
     'which plugins are usable.',
   summary: 'Check which plugins are signed in',

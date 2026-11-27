@@ -1,5 +1,7 @@
 import { isTabGroupColor, TAB_GROUP_COLORS } from '@opentabs-dev/shared/tab-group-colors';
+import { injectPluginsIntoTab } from '../iife-injection.js';
 import { isTabScriptable } from '../tab-matching.js';
+import { checkTabChanged } from '../tab-state.js';
 import {
   requireGroupId,
   requireTabId,
@@ -83,6 +85,59 @@ export const handleBrowserNavigateTab = async (params: Record<string, unknown>, 
     if (url === null) return;
     const tab = await chrome.tabs.update(tabId, { url });
     sendSuccessResult(id, { id: tab?.id ?? tabId, title: tab?.title ?? '', url });
+  } catch (err) {
+    sendErrorResult(id, err);
+  }
+};
+
+/** How long a reload waits for the reloaded page to finish loading before it answers anyway. */
+const RELOAD_LOAD_TIMEOUT_MS = 15_000;
+
+/**
+ * Reload a tab and resolve once the reloaded page has finished loading (true),
+ * or when it is still loading after RELOAD_LOAD_TIMEOUT_MS (false). Only a
+ * 'complete' that follows the reload's own 'loading' counts, so the page that
+ * was there before the reload never does.
+ */
+const reloadAndWaitForLoad = (tabId: number): Promise<boolean> =>
+  new Promise((resolve, reject) => {
+    let started = false;
+    const finish = (settle: () => void): void => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      settle();
+    };
+    const onUpdated = (updatedTabId: number, changeInfo: chrome.tabs.OnUpdatedInfo): void => {
+      if (updatedTabId !== tabId) return;
+      if (changeInfo.status === 'loading') started = true;
+      else if (changeInfo.status === 'complete' && started) finish(() => resolve(true));
+    };
+    const timer = setTimeout(() => finish(() => resolve(false)), RELOAD_LOAD_TIMEOUT_MS);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.reload(tabId).catch((err: unknown) => finish(() => reject(err)));
+  });
+
+/**
+ * Reloads a tab where it is, also when its URL carries a #fragment (navigating
+ * to the same URL would only scroll), and answers once the reloaded page has
+ * loaded and the plugins' tab state has been recomputed and sent for it. A
+ * caller that reads plugin readiness after the answer therefore sees the
+ * reloaded page's, never the readiness of the page before the reload.
+ * @param params - Expects `{ tabId: number }`.
+ * @returns The tab's ID, title and URL, and `loaded: false` when the page was
+ *   still loading after RELOAD_LOAD_TIMEOUT_MS.
+ */
+export const handleBrowserReloadTab = async (params: Record<string, unknown>, id: string | number): Promise<void> => {
+  try {
+    const tabId = requireTabId(params, id);
+    if (tabId === null) return;
+    const loaded = await reloadAndWaitForLoad(tabId);
+    const tab = await chrome.tabs.get(tabId);
+    if (loaded && tab.url) {
+      await injectPluginsIntoTab(tabId, tab.url);
+      await checkTabChanged(tabId, { status: 'complete' });
+    }
+    sendSuccessResult(id, { id: tabId, title: tab.title ?? '', url: tab.url ?? '', loaded });
   } catch (err) {
     sendErrorResult(id, err);
   }

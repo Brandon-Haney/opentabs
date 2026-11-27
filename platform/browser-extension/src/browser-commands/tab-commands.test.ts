@@ -4,9 +4,14 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 // Module mocks — set up before importing handler modules
 // ---------------------------------------------------------------------------
 
-const { mockSendToServer } = vi.hoisted(() => ({
+const { mockSendToServer, mockInjectPluginsIntoTab, mockCheckTabChanged } = vi.hoisted(() => ({
   mockSendToServer: vi.fn<(data: unknown) => void>(),
+  mockInjectPluginsIntoTab: vi.fn<(tabId: number, url: string) => Promise<void>>(),
+  mockCheckTabChanged: vi.fn<(tabId: number, changeInfo: unknown) => Promise<void>>(),
 }));
+
+vi.mock('../iife-injection.js', () => ({ injectPluginsIntoTab: mockInjectPluginsIntoTab }));
+vi.mock('../tab-state.js', () => ({ checkTabChanged: mockCheckTabChanged }));
 
 vi.mock('../messaging.js', () => ({
   sendToServer: mockSendToServer,
@@ -25,6 +30,12 @@ const mockTabsUpdate = vi
   .fn<(tabId: number, props: unknown) => Promise<chrome.tabs.Tab | undefined>>()
   .mockResolvedValue(undefined);
 const mockTabsGet = vi.fn<(tabId: number) => Promise<chrome.tabs.Tab>>().mockResolvedValue({} as chrome.tabs.Tab);
+const mockTabsReload = vi.fn<(tabId: number) => Promise<void>>().mockResolvedValue(undefined);
+type TabUpdatedListener = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo) => void;
+const tabUpdatedListeners = new Set<TabUpdatedListener>();
+const fireTabUpdated = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo): void => {
+  for (const listener of [...tabUpdatedListeners]) listener(tabId, changeInfo);
+};
 const mockWindowsUpdate = vi.fn<(windowId: number, props: unknown) => Promise<void>>().mockResolvedValue(undefined);
 const mockExecuteScript = vi.fn<(injection: unknown) => Promise<Array<{ result?: unknown }>>>().mockResolvedValue([]);
 
@@ -58,6 +69,11 @@ Object.assign(globalThis, {
       remove: mockTabsRemove,
       update: mockTabsUpdate,
       get: mockTabsGet,
+      reload: mockTabsReload,
+      onUpdated: {
+        addListener: (listener: TabUpdatedListener) => tabUpdatedListeners.add(listener),
+        removeListener: (listener: TabUpdatedListener) => tabUpdatedListeners.delete(listener),
+      },
       group: mockTabsGroup,
       ungroup: mockTabsUngroup,
     },
@@ -76,6 +92,7 @@ const {
   handleBrowserOpenTab,
   handleBrowserCloseTab,
   handleBrowserNavigateTab,
+  handleBrowserReloadTab,
   handleBrowserFocusTab,
   handleBrowserGetTabInfo,
   handleBrowserListTabs,
@@ -192,6 +209,78 @@ describe('handleBrowserCloseTab', () => {
 // ---------------------------------------------------------------------------
 // handleBrowserNavigateTab
 // ---------------------------------------------------------------------------
+
+describe('handleBrowserReloadTab', () => {
+  beforeEach(() => {
+    mockSendToServer.mockReset();
+    mockTabsReload.mockReset().mockResolvedValue(undefined);
+    mockInjectPluginsIntoTab.mockReset().mockResolvedValue(undefined);
+    mockCheckTabChanged.mockReset().mockResolvedValue(undefined);
+    mockTabsGet.mockReset().mockResolvedValue({
+      id: 42,
+      title: 'Incident',
+      url: 'https://example.com/app#/incident/1',
+    } as chrome.tabs.Tab);
+    tabUpdatedListeners.clear();
+  });
+
+  test('rejects missing tabId', async () => {
+    await handleBrowserReloadTab({}, 'req-30');
+    expect(firstSentMessage()).toMatchObject({
+      error: { code: -32602, message: 'Missing or invalid tabId parameter' },
+    });
+    expect(mockTabsReload).not.toHaveBeenCalled();
+  });
+
+  test("answers once the reloaded page loaded and the tab's plugin state was recomputed", async () => {
+    const reloading = handleBrowserReloadTab({ tabId: 42 }, 'req-31');
+    await vi.waitFor(() => expect(mockTabsReload).toHaveBeenCalledWith(42));
+
+    // The page from before the reload finishing, another tab, then the reload itself.
+    fireTabUpdated(42, { status: 'complete' });
+    fireTabUpdated(7, { status: 'loading' });
+    fireTabUpdated(7, { status: 'complete' });
+    await Promise.resolve();
+    expect(mockSendToServer).not.toHaveBeenCalled();
+
+    fireTabUpdated(42, { status: 'loading' });
+    fireTabUpdated(42, { status: 'complete' });
+    await reloading;
+
+    expect(mockInjectPluginsIntoTab).toHaveBeenCalledWith(42, 'https://example.com/app#/incident/1');
+    expect(mockCheckTabChanged).toHaveBeenCalledWith(42, { status: 'complete' });
+    expect(mockCheckTabChanged.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSendToServer.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(firstSentMessage()).toMatchObject({
+      id: 'req-31',
+      result: { id: 42, url: 'https://example.com/app#/incident/1', loaded: true },
+    });
+    expect(tabUpdatedListeners.size).toBe(0);
+  });
+
+  test('answers loaded: false when the page is still loading after the wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const reloading = handleBrowserReloadTab({ tabId: 42 }, 'req-32');
+      fireTabUpdated(42, { status: 'loading' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await reloading;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mockCheckTabChanged).not.toHaveBeenCalled();
+    expect(firstSentMessage()).toMatchObject({ id: 'req-32', result: { id: 42, loaded: false } });
+    expect(tabUpdatedListeners.size).toBe(0);
+  });
+
+  test('reports a tab that cannot be reloaded', async () => {
+    mockTabsReload.mockRejectedValueOnce(new Error('No tab with id: 42.'));
+    await handleBrowserReloadTab({ tabId: 42 }, 'req-33');
+    expect(firstSentMessage()).toMatchObject({ id: 'req-33', error: { message: expect.stringContaining('No tab') } });
+    expect(tabUpdatedListeners.size).toBe(0);
+  });
+});
 
 describe('handleBrowserNavigateTab', () => {
   beforeEach(() => {

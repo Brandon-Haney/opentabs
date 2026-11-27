@@ -33,6 +33,7 @@ vi.mock('./browser-commands/index.js', () => ({
   handleBrowserOpenTab: vi.fn(asyncNoop),
   handleBrowserCloseTab: vi.fn(asyncNoop),
   handleBrowserNavigateTab: vi.fn(asyncNoop),
+  handleBrowserReloadTab: vi.fn(asyncNoop),
   handleBrowserFocusTab: vi.fn(asyncNoop),
   handleBrowserGetTabInfo: vi.fn(asyncNoop),
   handleBrowserListTabGroups: vi.fn(asyncNoop),

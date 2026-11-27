@@ -33,14 +33,17 @@ const plugin = (overrides: Partial<RegisteredPlugin> = {}): RegisteredPlugin =>
     ...overrides,
   }) as RegisteredPlugin;
 
+/** A connection from the browser, new on every connect as after a Chrome restart. */
+const browserConnection = (): ExtensionConnection => ({
+  ws: { send() {}, close() {} },
+  connectionId: 'conn',
+  profileLabel: 'A',
+  tabMapping: new Map(),
+  activeNetworkCaptures: new Set(),
+});
+
 const connect = (state: ServerState): ExtensionConnection => {
-  const conn: ExtensionConnection = {
-    ws: { send() {}, close() {} },
-    connectionId: 'conn',
-    profileLabel: 'A',
-    tabMapping: new Map(),
-    activeNetworkCaptures: new Set(),
-  };
+  const conn = browserConnection();
   state.extensionConnections.set('conn', conn);
   return conn;
 };
@@ -82,6 +85,64 @@ const openTabAs = (
       tabs: [{ tabId, url: opened, title: '', ready }],
     });
     return { id: tabId };
+  });
+};
+
+interface FakeTab {
+  url: string;
+  title?: string;
+  active?: boolean;
+}
+
+/**
+ * A browser holding `tabs`, of which `mapped` are matched by the plugin. A tab
+ * recovery reloads or opens (new ones get ids from 90) is matched and comes back
+ * ready when `signsIn` is true. Every page answers `httpStatus`.
+ */
+const browserWith = (
+  conn: ExtensionConnection,
+  tabs: Record<number, FakeTab>,
+  signsIn: boolean,
+  mapped: number[] = [],
+  httpStatus = 200,
+): void => {
+  const matched = new Set(mapped);
+  const ready = new Set<number>();
+  let next = 90;
+  const sync = (): void => {
+    conn.tabMapping.set('servicenow', {
+      state: ready.size > 0 ? 'ready' : 'unavailable',
+      tabs: [...matched].map(id => ({ tabId: id, url: tabs[id]?.url ?? '', title: '', ready: ready.has(id) })),
+    });
+  };
+  sync();
+  vi.mocked(dispatchToExtension).mockImplementation(async (_state, method, params) => {
+    const p = params as { tabId?: number; url?: string };
+    if (method === 'browser.getTabInfo') {
+      const tab = tabs[p.tabId ?? -1];
+      if (!tab) throw new Error(`No tab with id: ${p.tabId}`);
+      return {
+        id: p.tabId,
+        url: tab.url,
+        title: tab.title ?? '',
+        active: tab.active ?? false,
+        status: 'complete',
+        httpStatus,
+      };
+    }
+    if (method === 'browser.closeTab') {
+      delete tabs[p.tabId ?? -1];
+      matched.delete(p.tabId ?? -1);
+      sync();
+      return { ok: true };
+    }
+    const id = method === 'browser.openTab' ? next++ : (p.tabId ?? -1);
+    // A reload keeps the page's address; opening or navigating moves the tab to the URL given.
+    tabs[id] = { ...tabs[id], url: method === 'browser.reloadTab' ? (tabs[id]?.url ?? '') : String(p.url) };
+    matched.add(id);
+    if (signsIn) ready.add(id);
+    sync();
+    return { id };
   });
 };
 
@@ -167,18 +228,23 @@ describe('recovery URL', () => {
   test('remembers the origin of a ready tab, not the record it shows, and saves it', async () => {
     vi.useFakeTimers();
     const state = stateWith(plugin());
-    rememberReadyTab(state, 'servicenow', {
-      state: 'ready',
-      tabs: [
-        { tabId: 1, url: 'https://gpc.service-now.com/login.do', title: '', ready: false },
-        {
-          tabId: 2,
-          url: 'https://gpc.service-now.com/now/nav/ui/classic/incident.do?sys_id=1#x',
-          title: '',
-          ready: true,
-        },
-      ],
-    });
+    rememberReadyTab(
+      state,
+      'servicenow',
+      {
+        state: 'ready',
+        tabs: [
+          { tabId: 1, url: 'https://gpc.service-now.com/login.do', title: '', ready: false },
+          {
+            tabId: 2,
+            url: 'https://gpc.service-now.com/now/nav/ui/classic/incident.do?sys_id=1#x',
+            title: '',
+            ready: true,
+          },
+        ],
+      },
+      browserConnection(),
+    );
 
     expect(await recoveryUrl(state, plugin())).toBe('https://gpc.service-now.com/');
     await vi.runAllTimersAsync();
@@ -198,6 +264,7 @@ describe('recovery URL', () => {
       state,
       'oracle-fusion',
       readyTab('https://x.fa.ocs.oraclecloud.com/fscmUI/faces/FuseWelcome?_adf=1'),
+      browserConnection(),
     );
 
     expect(await recoveryUrl(state, fusion)).toBe('https://x.fa.ocs.oraclecloud.com/fscmUI/');
@@ -211,7 +278,12 @@ describe('recovery URL', () => {
     });
     const state = stateWith(fusion);
 
-    rememberReadyTab(state, 'oracle-fusion', readyTab('https://x.fa.ocs.oraclecloud.com/fscmUI/faces/Item?id=1'));
+    rememberReadyTab(
+      state,
+      'oracle-fusion',
+      readyTab('https://x.fa.ocs.oraclecloud.com/fscmUI/faces/Item?id=1'),
+      browserConnection(),
+    );
 
     expect(state.sessionRecovery.urls.get('oracle-fusion')).toBe('https://x.fa.ocs.oraclecloud.com/fscmUI/');
     expect(await recoveryUrl(state, fusion)).toBe('https://x.fa.ocs.oraclecloud.com/fscmUI/faces/FuseWelcome');
@@ -226,7 +298,7 @@ describe('recovery URL', () => {
     });
     const state = stateWith(teams);
 
-    rememberReadyTab(state, 'teams', readyTab('https://teams.cloud.microsoft/?tenant=1'));
+    rememberReadyTab(state, 'teams', readyTab('https://teams.cloud.microsoft/?tenant=1'), browserConnection());
 
     expect(await recoveryUrl(state, teams)).toBe('https://teams.cloud.microsoft/v2/');
   });
@@ -239,7 +311,12 @@ describe('recovery URL', () => {
     });
     const state = stateWith(excel);
 
-    rememberReadyTab(state, 'excel-online', readyTab('https://contoso-my.sharepoint.com/:x:/r/personal/a/Book.xlsx'));
+    rememberReadyTab(
+      state,
+      'excel-online',
+      readyTab('https://contoso-my.sharepoint.com/:x:/r/personal/a/Book.xlsx'),
+      browserConnection(),
+    );
 
     expect(state.sessionRecovery.urls.get('excel-online')).toBe('https://contoso-my.sharepoint.com/:x:/');
     expect(await recoveryUrl(state, excel)).toBe('https://excel.cloud.microsoft/');
@@ -253,7 +330,7 @@ describe('recovery URL', () => {
     });
     const state = stateWith(teams);
 
-    rememberReadyTab(state, 'teams', readyTab('https://teams.cloud.microsoft/?tenant=1'));
+    rememberReadyTab(state, 'teams', readyTab('https://teams.cloud.microsoft/?tenant=1'), browserConnection());
 
     expect(await recoveryUrl(state, teams)).toBe('https://teams.cloud.microsoft/');
   });
@@ -266,7 +343,7 @@ describe('recovery URL', () => {
     });
     const state = stateWith(jira);
 
-    rememberReadyTab(state, 'jira', readyTab('https://contoso.atlassian.net/browse/OPS-1'));
+    rememberReadyTab(state, 'jira', readyTab('https://contoso.atlassian.net/browse/OPS-1'), browserConnection());
 
     expect(await recoveryUrl(state, jira)).toBe('https://contoso.atlassian.net/jira/for-you');
   });
@@ -274,7 +351,7 @@ describe('recovery URL', () => {
   test('ignores a plugin the registry does not hold', async () => {
     const state = stateWith();
 
-    rememberReadyTab(state, 'servicenow', readyTab('https://gpc.service-now.com/'));
+    rememberReadyTab(state, 'servicenow', readyTab('https://gpc.service-now.com/'), browserConnection());
 
     expect(state.sessionRecovery.urls.size).toBe(0);
   });
@@ -311,7 +388,9 @@ describe('recoverSession', () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(outcome).toEqual({ kind: 'recovered', tabId: 7, url: 'https://gpc.service-now.com/now/nav/ui/home' });
-    expect(openedTabs()).toEqual([{ url: 'https://gpc.service-now.com/now/nav/ui/home', active: false }]);
+    expect(openedTabs()).toEqual([
+      { url: 'https://gpc.service-now.com/now/nav/ui/home', active: false, connectionId: 'conn' },
+    ]);
   });
 
   test('closes a tab that keeps reloading although its adapter reports ready, then holds off another', async () => {
@@ -327,7 +406,7 @@ describe('recoverSession', () => {
       url: 'https://gpc.service-now.com/',
       navigations: RECOVERY_LOOP_NAVIGATIONS + 1,
     });
-    expect(dispatchToExtension).toHaveBeenCalledWith(state, 'browser.closeTab', { tabId: 7 });
+    expect(dispatchToExtension).toHaveBeenCalledWith(state, 'browser.closeTab', { tabId: 7, connectionId: 'conn' });
     expect(await recoverSession(state, plugin())).toEqual(outcome);
     expect(openedTabs()).toHaveLength(1);
   });
@@ -341,7 +420,7 @@ describe('recoverSession', () => {
     const outcome = await recoverOnFakeClock(state, plugin());
 
     expect(outcome).toEqual({ kind: 'page_error', url: 'https://gpc.service-now.com/', status: 404 });
-    expect(dispatchToExtension).toHaveBeenCalledWith(state, 'browser.closeTab', { tabId: 7 });
+    expect(dispatchToExtension).toHaveBeenCalledWith(state, 'browser.closeTab', { tabId: 7, connectionId: 'conn' });
   });
 
   test('counts a ready page as recovered when the browser cannot tell its HTTP status', async () => {
@@ -408,11 +487,146 @@ describe('recoverSession', () => {
     expect(await recoverSession(state, plugin())).toEqual(outcome);
     expect(openedTabs()).toHaveLength(1);
 
+    // After the cooldown the same tab is reloaded; no second tab is opened.
     vi.setSystemTime(Date.now() + RECOVERY_COOLDOWN_MS);
-    openTabAs(conn, 8, true);
+    browserWith(conn, { 7: { url: 'https://gpc.service-now.com/' } }, true, [7]);
     const next = recoverSession(state, plugin());
     await vi.advanceTimersByTimeAsync(RECOVERY_SETTLE_MS + 1_000);
-    expect(await next).toMatchObject({ kind: 'recovered', tabId: 8 });
+    expect(await next).toMatchObject({ kind: 'recovered', tabId: 7, reused: true });
+    expect(openedTabs()).toHaveLength(1);
+  });
+
+  test("reloads the plugin's own tab where it is instead of opening another", async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    browserWith(conn, { 5: { url: 'https://gpc.service-now.com/now/incident/123' } }, true, [5]);
+
+    const outcome = await recoverOnFakeClock(state, plugin());
+
+    expect(outcome).toEqual({ kind: 'recovered', tabId: 5, url: 'https://gpc.service-now.com/', reused: true });
+    expect(dispatchToExtension).toHaveBeenCalledWith(state, 'browser.reloadTab', { tabId: 5, connectionId: 'conn' });
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.navigateTab', expect.anything());
+    expect(openedTabs()).toHaveLength(0);
+  });
+
+  test('reuses the tab a signed-out site sent to a sign-in page, and never closes it', async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    state.sessionRecovery.tabs.set('servicenow', { tabId: 5, connection: conn });
+    browserWith(
+      conn,
+      {
+        5: { url: 'https://login.microsoftonline.com/abc/oauth2/authorize?client=1', title: 'Sign in to your account' },
+      },
+      false,
+    );
+
+    const outcome = await recoverOnFakeClock(state, plugin());
+
+    expect(outcome).toMatchObject({ kind: 'needs_login', tabId: 5, reused: true });
+    expect(dispatchToExtension).toHaveBeenCalledWith(state, 'browser.navigateTab', {
+      tabId: 5,
+      url: 'https://gpc.service-now.com/',
+      connectionId: 'conn',
+    });
+    expect(openedTabs()).toHaveLength(0);
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.closeTab', expect.anything());
+  });
+
+  test('reloads a sign-in page even in front of the user', async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    state.sessionRecovery.tabs.set('servicenow', { tabId: 5, connection: conn });
+    browserWith(conn, { 5: { url: 'https://login.microsoftonline.com/abc', active: true } }, true);
+
+    expect(await recoverOnFakeClock(state, plugin())).toMatchObject({ kind: 'recovered', tabId: 5, reused: true });
+    expect(openedTabs()).toHaveLength(0);
+  });
+
+  test('leaves the site tab in front of the user alone, then reuses the one tab it opened', async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    browserWith(conn, { 5: { url: 'https://gpc.service-now.com/now/incident/123', active: true } }, false, [5]);
+
+    const first = await recoverOnFakeClock(state, plugin());
+    expect(first).toMatchObject({ kind: 'needs_login', tabId: 90 });
+    expect(first).not.toHaveProperty('reused');
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(
+      state,
+      'browser.navigateTab',
+      expect.objectContaining({ tabId: 5 }),
+    );
+
+    vi.setSystemTime(Date.now() + RECOVERY_COOLDOWN_MS);
+    const second = recoverSession(state, plugin());
+    await vi.advanceTimersByTimeAsync(RECOVERY_READY_TIMEOUT_MS + 1_000);
+    expect(await second).toMatchObject({ kind: 'needs_login', tabId: 90, reused: true });
+    expect(openedTabs()).toHaveLength(1);
+  });
+
+  test('leaves a remembered tab that moved on to another site alone', async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    state.sessionRecovery.tabs.set('servicenow', { tabId: 5, connection: conn });
+    browserWith(conn, { 5: { url: 'https://www.example.com/news' } }, true);
+
+    expect(await recoverOnFakeClock(state, plugin())).toMatchObject({ kind: 'recovered', tabId: 90 });
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.navigateTab', expect.anything());
+  });
+
+  test("leaves a remembered tab alone that shows another site's sign-in page by its title only", async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    state.sessionRecovery.tabs.set('servicenow', { tabId: 5, connection: conn });
+    browserWith(conn, { 5: { url: 'https://www.example.com/account', title: 'Sign in to Example' } }, true);
+
+    expect(await recoverOnFakeClock(state, plugin())).toMatchObject({ kind: 'recovered', tabId: 90 });
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.navigateTab', expect.anything());
+  });
+
+  test('forgets a remembered tab once the browser has reconnected, as its id may name another tab', async () => {
+    const state = createState();
+    const before = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    state.sessionRecovery.tabs.set('servicenow', { tabId: 5, connection: before });
+    // Chrome restarted: a new connection whose tab 5 is an unrelated sign-in page.
+    const after = connect(state);
+    browserWith(after, { 5: { url: 'https://login.microsoftonline.com/other-tenant' } }, true);
+
+    expect(await recoverOnFakeClock(state, plugin())).toMatchObject({ kind: 'recovered', tabId: 90 });
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.getTabInfo', {
+      tabId: 5,
+      connectionId: 'conn',
+    });
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.navigateTab', expect.anything());
+  });
+
+  test('remembers the tab a plugin is ready in, on the connection that reported it', () => {
+    const state = createState();
+    const conn = connect(state);
+    rememberReadyTab(
+      state,
+      'servicenow',
+      { state: 'ready', tabs: [{ tabId: 4, url: 'https://gpc.service-now.com/', title: '', ready: true }] },
+      conn,
+    );
+    expect(state.sessionRecovery.tabs.get('servicenow')).toEqual({ tabId: 4, connection: conn });
+  });
+
+  test('does not close a reused tab that answers with an HTTP error', async () => {
+    const state = createState();
+    const conn = connect(state);
+    state.sessionRecovery.urls.set('servicenow', 'https://gpc.service-now.com/');
+    browserWith(conn, { 5: { url: 'https://gpc.service-now.com/' } }, true, [5], 503);
+
+    expect(await recoverOnFakeClock(state, plugin())).toMatchObject({ kind: 'page_error', status: 503, reused: true });
+    expect(dispatchToExtension).not.toHaveBeenCalledWith(state, 'browser.closeTab', expect.anything());
   });
 
   test('a successful call ends the cooldown', async () => {

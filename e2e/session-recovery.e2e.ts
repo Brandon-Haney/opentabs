@@ -1,7 +1,7 @@
 /**
  * E2E tests for session recovery — with the `sessionRecovery` setting on, a
- * plugin call that finds no tab or a rejected session opens the site in a
- * background tab and runs once more there; a site that stays signed out
+ * plugin call that finds no tab or a rejected session reloads the site's own
+ * background tab, or opens one, and runs once more there; a site that stays signed out
  * answers NEEDS_LOGIN. With the setting off (the default, covered by the
  * tool-dispatch and dispatch-resilience suites) the same calls fail at once.
  *
@@ -104,6 +104,37 @@ test.describe('Session recovery', () => {
     const again = await mcpClient.callTool('e2e-test__error_auth', {});
     expect(again.content).toContain('code=NEEDS_LOGIN');
     expect((await listPluginTabs(mcpClient)).length).toBe(tabsBefore);
+  });
+
+  test("a rejected session reloads the plugin's own background tab instead of opening another", async ({
+    mcpServer,
+    testServer,
+    extensionContext,
+    mcpClient,
+  }) => {
+    test.slow();
+    const page = await setupToolTest(mcpServer, testServer, extensionContext, mcpClient);
+    await enableSessionRecovery(mcpServer, mcpClient);
+    const [original] = await listPluginTabs(mcpClient);
+    // Another tab in front, so the test tab is in the background; mark the test page to tell a reload.
+    const front = await extensionContext.newPage();
+    await front.bringToFront();
+    await page.evaluate(() => {
+      (window as unknown as { beforeRecovery?: boolean }).beforeRecovery = true;
+    });
+
+    const result = await mcpClient.callTool('e2e-test__error_auth', {}, { timeout: 90_000 });
+
+    expect(result.content).toContain('code=NEEDS_LOGIN');
+    const block = parseToolResult(
+      result.content.slice(result.content.indexOf('{'), result.content.lastIndexOf('}') + 1),
+    );
+    expect(block.tabId).toBe(original?.tabId);
+    expect(await page.evaluate(() => (window as unknown as { beforeRecovery?: boolean }).beforeRecovery)).toBe(
+      undefined,
+    );
+    expect((await listPluginTabs(mcpClient)).map(tab => tab.tabId)).toEqual([original?.tabId]);
+    await front.close();
   });
 
   test('plugin_check_sessions reports a signed-in tab, and a closed one after it goes', async ({

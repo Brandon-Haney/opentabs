@@ -87,6 +87,7 @@ export {
   handleBrowserListTabsInGroup,
   handleBrowserNavigateTab,
   handleBrowserOpenTab,
+  handleBrowserReloadTab,
   handleBrowserRemoveTabsFromGroup,
   handleBrowserUpdateTabGroup,
 } from './tab-commands.js';

@@ -763,6 +763,7 @@ const handlePluginToolCall = async (
           kind: 'needs_login' as const,
           url: outcome.url,
           tabId: outcome.tabId,
+          ...(outcome.reused && { reused: true as const }),
           reason: 'the site still rejected the session after the page reopened',
         };
         recordStalledRecovery(state, pluginName, stillSignedOut);

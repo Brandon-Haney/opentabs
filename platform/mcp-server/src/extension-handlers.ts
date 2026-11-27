@@ -273,7 +273,7 @@ const handleTabSyncAll = (
   for (const [pluginName, mapping] of Object.entries(tabs)) {
     const parsed = parseTabMapping(mapping as WireTabMapping);
     senderConn.tabMapping.set(pluginName, parsed);
-    rememberReadyTab(state, pluginName, parsed);
+    rememberReadyTab(state, pluginName, parsed, senderConn);
   }
 
   // Remove activeNetworkCaptures entries for tabs that are no longer present after the sync
@@ -345,7 +345,7 @@ const handleTabStateChanged = (
   const oldTabIds = new Set(oldMapping?.tabs.map((t: { tabId: number }) => t.tabId) ?? []);
   const newMapping = parseTabMapping(wire);
   senderConn.tabMapping.set(plugin, newMapping);
-  rememberReadyTab(state, plugin, newMapping);
+  rememberReadyTab(state, plugin, newMapping, senderConn);
   const newTabIdSet = new Set(newMapping.tabs.map(t => t.tabId));
 
   // Remove activeNetworkCaptures entries for tabs removed from this plugin's mapping

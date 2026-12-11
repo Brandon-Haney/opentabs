@@ -6,6 +6,7 @@ import { createChat } from './tools/create-chat.js';
 import { deleteMessage } from './tools/delete-message.js';
 import { diagnose } from './tools/diagnose.js';
 import { downloadImage } from './tools/download-image.js';
+import { downloadTranscript } from './tools/download-transcript.js';
 import { editMessage } from './tools/edit-message.js';
 import { findPeople } from './tools/find-people.js';
 import { getCalendarView } from './tools/get-calendar-view.js';
@@ -40,6 +41,7 @@ class TeamsPlugin extends OpenTabsPlugin {
     editMessage,
     deleteMessage,
     downloadImage,
+    downloadTranscript,
     // Members
     addMember,
     removeMember,

@@ -19,7 +19,7 @@ npm install -g @opentabs-dev/opentabs-plugin-teams
 1. Open [teams.live.com](https://teams.live.com/v2/) in Chrome and log in
 2. Open the OpenTabs side panel — the Microsoft Teams plugin should appear as **ready**
 
-## Tools (17)
+## Tools (18)
 
 ### Chats (4)
 
@@ -36,13 +36,14 @@ npm install -g @opentabs-dev/opentabs-plugin-teams
 |---|---|---|
 | `list_channels` | List your teams and channels (enterprise only) | Read |
 
-### Messages (6)
+### Messages (7)
 
 | Tool | Description | Type |
 |---|---|---|
 | `send_message` | Send a message to a chat | Write |
 | `read_messages` | Read messages from a chat | Read |
 | `download_image` | Save a chat image at full resolution to a path | Read |
+| `download_transcript` | Save a shared meeting recap's transcript to a path (enterprise only) | Read |
 | `search_messages` | Search all chats and channels for messages (enterprise only) | Read |
 | `edit_message` | Edit a chat message | Write |
 | `delete_message` | Delete a chat message | Write |
